@@ -1,44 +1,198 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>CFD Simulations</title>
+
+<title>CFD Simulations | Nagareplus</title>
+
 <style>
+* {
+  box-sizing: border-box;
+}
+
 body {
-  font-family: Arial, sans-serif;
-  max-width: 800px;
-  margin: 60px auto;
-  padding: 0 24px;
+  font-family: Arial, Helvetica, sans-serif;
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 40px 24px;
   color: #222;
   background: #fafafa;
 }
-h1 { font-size: 2em; }
-p { color: #666; }
-ul { padding: 0; list-style: none; }
-li {
-  margin: 16px 0;
-  padding: 20px;
-  background: white;
+
+header {
+  margin-bottom: 32px;
+}
+
+h1 {
+  font-size: 2em;
+  margin-bottom: 10px;
+}
+
+h2 {
+  font-size: 1.4em;
+  margin-bottom: 18px;
+}
+
+p {
+  color: #666;
+  line-height: 1.6;
+}
+
+.video-container {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.video-container iframe {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  top: 0;
+  left: 0;
+}
+
+section {
+  margin-bottom: 44px;
+}
+
+.simulations {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+}
+
+.simulation {
+  display: block;
+  padding: 22px;
+  background: #fff;
   border: 1px solid #ddd;
   border-radius: 8px;
+  text-decoration: none;
+  color: #222;
+  transition: border-color 0.2s, transform 0.2s;
 }
-a {
+
+.simulation:hover {
+  border-color: #1769aa;
+  transform: translateY(-2px);
+}
+
+.simulation h3 {
+  margin: 0 0 10px;
   color: #1769aa;
-  font-size: 1.1em;
+  font-size: 1.15em;
+}
+
+.simulation p {
+  margin: 0;
+  font-size: 0.92em;
+}
+
+footer {
+  margin-top: 48px;
+  padding-top: 20px;
+  border-top: 1px solid #ddd;
+  font-size: 0.9em;
+  color: #777;
+}
+
+footer a {
+  color: #1769aa;
   text-decoration: none;
 }
-a:hover { text-decoration: underline; }
+
+@media (max-width: 600px) {
+  body {
+    padding: 28px 16px;
+  }
+
+  .simulations {
+    grid-template-columns: 1fr;
+  }
+}
 </style>
 </head>
+
 <body>
-<h1>CFD Simulations</h1>
-<p>Interactive Fluid Dynamics Simulations</p>
-<ul>
-  <li><a href="bluff_body_cfd.html">Bluff Body</a></li>
-  <li><a href="airfoil_cfd.html">NACA Airfoil</a></li>
-  <li><a href="Darrieus_turbine_cfd.html">Darrieus Turbine</a></li>
-  <li><a href="sphere_cfd.html">Sphere</a></li>
-</ul>
+
+<header>
+  <h1>CFD Simulations</h1>
+  <p>
+    Interactive numerical simulations of fluid dynamics.
+    Explore flow phenomena through computational experiments.
+  </p>
+</header>
+
+<section>
+  <h2>Introduction</h2>
+
+  <div class="video-container">
+    <iframe
+      src="https://www.youtube.com/embed/0V7SdmOUxvw"
+      title="CFD Simulation Introduction"
+      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+      referrerpolicy="strict-origin-when-cross-origin"
+      allowfullscreen>
+    </iframe>
+  </div>
+</section>
+
+<section>
+  <h2>Simulations</h2>
+
+  <div class="simulations">
+
+    <a class="simulation" href="bluff_body_cfd.html">
+      <h3>Bluff Body</h3>
+      <p>
+        Two-dimensional flow around bluff bodies.
+        Explore wake structures and vortex shedding.
+      </p>
+    </a>
+
+    <a class="simulation" href="airfoil_cfd.html">
+      <h3>NACA Airfoil</h3>
+      <p>
+        Two-dimensional flow around airfoils.
+        Investigate the effects of airfoil geometry and angle of attack.
+      </p>
+    </a>
+
+    <a class="simulation" href="Darrieus_turbine_cfd.html">
+      <h3>Darrieus Turbine</h3>
+      <p>
+        Numerical simulation of flow around a rotating
+        vertical-axis turbine.
+      </p>
+    </a>
+
+    <a class="simulation" href="sphere_cfd.html">
+      <h3>Sphere</h3>
+      <p>
+        Three-dimensional flow around a sphere.
+        Explore velocity, pressure and vortex structures.
+      </p>
+    </a>
+
+  </div>
+</section>
+
+<footer>
+  <p>
+    Source code:
+    <a href="https://github.com/kazuakiuchibori/simulation"
+       target="_blank" rel="noopener noreferrer">
+      GitHub Repository
+    </a>
+  </p>
+</footer>
+
 </body>
 </html>
