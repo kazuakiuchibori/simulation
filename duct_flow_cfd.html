@@ -98,6 +98,14 @@
                         <option value="vorticity" selected>Vorticity: ω</option>
                     </select>
                 </div>
+                <div class="input-item">
+                    <label style="font-weight:normal; font-size:12px; display:inline; margin-right:10px;">
+                        <input type="checkbox" id="particleCheck" checked> Particles
+                    </label>
+                    <label style="font-weight:normal; font-size:12px; display:inline;">
+                        <input type="checkbox" id="vectorCheck" checked> Vectors
+                    </label>
+                </div>
             </div>
         </div>
 
@@ -136,13 +144,6 @@
 <script>
 // =====================================================================
 //  Duct-Flow CFD  --  H-topology body-fitted grid via TFI
-//  Boundary correspondence:
-//    i = 0          -> inlet face    (left)
-//    i = imax-1     -> outlet face   (right)
-//    j = 0          -> lower wall    (bottom)
-//    j = jmax-1     -> upper wall    (top)
-//  Interior: Transfinite Interpolation (TFI) with cosine wall clustering.
-//  No elliptic smoothing.
 // =====================================================================
 const canvas = document.getElementById('gridCanvas');
 const ctx = canvas.getContext('2d');
@@ -153,6 +154,8 @@ const resetCfdBtn  = document.getElementById('resetCfdBtn');
 const reInput      = document.getElementById('reInput');
 const inletSelect  = document.getElementById('inletSelect');
 const shapeSelect  = document.getElementById('shapeSelect');
+const particleCheck = document.getElementById('particleCheck');
+const vectorCheck   = document.getElementById('vectorCheck');
 
 // -- Settings ---------------------------------------------------------
 let imax = 60, jmax = 30;
@@ -169,6 +172,9 @@ let uFlowTmp = null, vFlowTmp = null;
 let rhsU = null, rhsV = null;
 let JU = null, JV = null, src = null;
 
+// -- Particle system ---------------------------------------------------
+let particles = [];
+
 // -- Simulation state -------------------------------------------------
 let isCfdRunning = false;
 let dt = 0.0001;
@@ -184,7 +190,6 @@ const getIdx = (i, j) => i * jmax + j;
 let scale = 100.0, offsetX = 0, offsetY = 0;
 let isDragging = false, startX = 0, startY = 0;
 
-// 表示座標：曲がり管は反時計回りに90度回転して横長に表示する（計算座標は変えない）
 const isRotated = () => shapeSelect.value.startsWith('bend');
 const viewX = k => isRotated() ? -gridY[k] : gridX[k];
 const viewY = k => isRotated() ?  gridX[k] : gridY[k];
@@ -195,23 +200,16 @@ function fitView() {
         xmin = Math.min(xmin, viewX(k)); xmax = Math.max(xmax, viewX(k));
         ymin = Math.min(ymin, viewY(k)); ymax = Math.max(ymax, viewY(k));
     }
-    // 左右はカラーバー、上下は目盛りラベルの分を空ける
     scale = Math.min((canvas.width - 200) / (xmax - xmin), (canvas.height - 60) / (ymax - ymin));
     offsetX = canvas.width / 2 - 0.5 * (xmin + xmax) * scale;
     offsetY = canvas.height / 2 + 0.5 * (ymin + ymax) * scale;
 }
 
 // =====================================================================
-//  1. Define the 4 boundary curves
-//     bottom/top: length = imax (along streamwise)
-//     left/right: length = jmax (along wall-normal, from bottom to top)
+//  1. Boundary curves
 // =====================================================================
-// ---- 全形状共通の格子基準 --------------------------------------------
-//  流れ方向の格子は全形状で同一（流路長18H、形状部は s = 2~6 内）
-//  s <= 9H は等間隔 dx0 = 2.5/(jmax-1)、
-//  以降は公比1.04で 5*dx0 まで粗くする（下流の渦を減衰）
 function streamwisePoints() {
-    const xe = 6.0;                     // 形状部の終端
+    const xe = 6.0;
     const L = xe + 12.0, dx0 = 2.5 / (jmax - 1);
     const nf = Math.ceil((xe + 3.0) / dx0);
     const x = Array.from({ length: nf + 1 }, (_, i) => i * dx0);
@@ -219,7 +217,6 @@ function streamwisePoints() {
         h = Math.min(h * 1.04, 5.0 * dx0);
         x.push(x[x.length - 1] + h);
     }
-    // 終端がLに一致するよう粗い区間を縮める
     const k = (L - x[nf]) / (x[x.length - 1] - x[nf]);
     return x.map((v, i) => i <= nf ? v : x[nf] + (v - x[nf]) * k);
 }
@@ -235,8 +232,6 @@ function defineBoundaryCurves() {
     const rightX  = new Float64Array(jmax);
     const rightY  = new Float64Array(jmax);
 
-    // 全形状で入口高さ1（Re = U*H_in/nu）
-    // ramp: x0からdの長さで0→1に滑らかに変化（急な段差の角を丸める）
     const ramp = (x, x0, d) => 0.5 * (1.0 - Math.cos(Math.PI * Math.min(1, Math.max(0, (x - x0) / d))));
     const ducts = {
         straight: x => 1.0,
@@ -247,7 +242,6 @@ function defineBoundaryCurves() {
     const xs = streamwisePoints();
 
     if (!shape.startsWith('bend')) {
-        // 上下対称（中心線 y = 0.5）
         const h = ducts[shape];
         for (let i = 0; i < imax; i++) {
             const x = xs[i];
@@ -273,7 +267,6 @@ function defineBoundaryCurves() {
         rightY[j] = bottomY[imax - 1] + t * (topY[imax - 1] - bottomY[imax - 1]);
     }
 
-    // --- Enforce corner consistency ----------------------------------
     leftX[0] = bottomX[0]; leftY[0] = bottomY[0];
     leftX[jmax - 1] = topX[0]; leftY[jmax - 1] = topY[0];
     rightX[0] = bottomX[imax - 1]; rightY[0] = bottomY[imax - 1];
@@ -283,14 +276,13 @@ function defineBoundaryCurves() {
 }
 
 // =====================================================================
-//  2. Transfinite Interpolation (TFI) with cosine wall clustering
+//  2. TFI grid generation
 // =====================================================================
 function generateGridTFI() {
     const b = defineBoundaryCurves();
     gridX = new Float64Array(imax * jmax);
     gridY = new Float64Array(imax * jmax);
 
-    // Precompute cosine-clustered eta
     const etaClustered = new Float64Array(jmax);
     for (let j = 0; j < jmax; j++) {
         const t = j / (jmax - 1);
@@ -304,8 +296,6 @@ function generateGridTFI() {
 
         for (let j = 0; j < jmax; j++) {
             const eta = etaClustered[j];
-
-            // Linearly interpolate left/right at this eta
             const jf = eta * (jmax - 1);
             const j0 = Math.floor(jf);
             const j1 = Math.min(j0 + 1, jmax - 1);
@@ -315,7 +305,6 @@ function generateGridTFI() {
             const rx = (1.0 - w) * b.rightX[j0] + w * b.rightX[j1];
             const ry = (1.0 - w) * b.rightY[j0] + w * b.rightY[j1];
 
-            // TFI
             const x =
                 (1.0 - eta) * bx + eta * tx
               + (1.0 - xi)  * lx + xi  * rx
@@ -422,13 +411,11 @@ function computeFaceCoefficients() {
 // =====================================================================
 //  4. Buffer initialisation
 // =====================================================================
-// 流入分布。格子は壁に寄せてあるので物理座標etaで評価する
 function profile(j) {
     const eta = 0.5 * (1.0 - Math.cos(Math.PI * j / (jmax - 1)));
     return inletSelect.value === 'parabolic' ? 6.0 * eta * (1.0 - eta) : U_inf;
 }
 
-// 断面iの幅wと流れ方向の単位ベクトル(tx, ty)
 function ductSection(i) {
     const mid = k => {
         const a = getIdx(k, 0), b = getIdx(k, jmax - 1);
@@ -441,7 +428,6 @@ function ductSection(i) {
              tx: (q[0] - p[0]) / len, ty: (q[1] - p[1]) / len };
 }
 
-// 断面iの流量（台形則）
 function sectionFlux(u, v, i) {
     const c = ductSection(i);
     let q = 0.0;
@@ -453,10 +439,9 @@ function sectionFlux(u, v, i) {
     return q;
 }
 
-// 撹乱：拡大部の少し上流に横方向速度（流入速度の5%）を一度だけ与える
 function addPerturbation() {
     const x0 = { straight: 1.5, venturi: 1.5, step: 1.5, chamber: 1.5 }[shapeSelect.value];
-    if (x0 === undefined) return;   // 曲がり管は上下対称でないので対象外
+    if (x0 === undefined) return;
     for (let i = 1; i < imax - 1; i++) {
         for (let j = 1; j < jmax - 1; j++) {
             const k = getIdx(i, j);
@@ -478,8 +463,8 @@ function initCfdBuffers() {
     JU = new Float64Array(size);
     JV = new Float64Array(size);
     src = new Float64Array(size);
+    particles = [];
 
-    // 初期値は各断面の流量が入口と一致するように与える
     const inletW = ductSection(0).w;
     for (let i = 0; i < imax; i++) {
         const c = ductSection(i);
@@ -529,31 +514,168 @@ function computeAdaptiveDt() {
 }
 
 // =====================================================================
-//  6. Main solver (projection method on generalised coordinates)
+//  6. Particle helpers
+// =====================================================================
+function pointInCell(x, y, i, j) {
+    if (i < 0 || i >= imax - 1 || j < 0 || j >= jmax - 1) return false;
+    const idx = (ii, jj) => getIdx(ii, jj);
+    const xs = [gridX[idx(i,j)], gridX[idx(i+1,j)], gridX[idx(i+1,j+1)], gridX[idx(i,j+1)]];
+    const ys = [gridY[idx(i,j)], gridY[idx(i+1,j)], gridY[idx(i+1,j+1)], gridY[idx(i,j+1)]];
+    let sign = 0;
+    for (let k = 0; k < 4; k++) {
+        const k1 = (k + 1) % 4;
+        const cross = (xs[k1] - xs[k]) * (y - ys[k]) - (ys[k1] - ys[k]) * (x - xs[k]);
+        if (cross * sign < 0) return false;
+        if (sign === 0 && cross !== 0) sign = Math.sign(cross);
+    }
+    return true;
+}
+
+function rsFromXY(x, y, i, j, r0, s0) {
+    const x00 = gridX[getIdx(i,j)],       y00 = gridY[getIdx(i,j)];
+    const x10 = gridX[getIdx(i+1,j)],     y10 = gridY[getIdx(i+1,j)];
+    const x01 = gridX[getIdx(i,j+1)],     y01 = gridY[getIdx(i,j+1)];
+    const x11 = gridX[getIdx(i+1,j+1)],   y11 = gridY[getIdx(i+1,j+1)];
+
+    const a00 = x00, a10 = x10 - x00, a01 = x01 - x00, a11 = x11 - x10 - x01 + x00;
+    const b00 = y00, b10 = y10 - y00, b01 = y01 - y00, b11 = y11 - y10 - y01 + y00;
+
+    const f = a00 + a10*r0 + a01*s0 + a11*r0*s0 - x;
+    const g = b00 + b10*r0 + b01*s0 + b11*r0*s0 - y;
+
+    const fr = a10 + a11*s0, fs = a01 + a11*r0;
+    const gr = b10 + b11*s0, gs = b01 + b11*r0;
+
+    const det = fr * gs - fs * gr;
+    const dr = (-f * gs + fs * g) / det;
+    const ds = (f * gr - fr * g) / det;
+
+    return { r: Math.max(0, Math.min(1, r0 + dr)), s: Math.max(0, Math.min(1, s0 + ds)) };
+}
+
+function velocityAtParticle(p) {
+    const i = p.ci, j = p.cj, r = p.r, s = p.s;
+    const i00 = getIdx(i, j),     i10 = getIdx(i+1, j);
+    const i01 = getIdx(i, j+1),   i11 = getIdx(i+1, j+1);
+    const u = (1-r)*(1-s)*uFlow[i00] + r*(1-s)*uFlow[i10] + (1-r)*s*uFlow[i01] + r*s*uFlow[i11];
+    const v = (1-r)*(1-s)*vFlow[i00] + r*(1-s)*vFlow[i10] + (1-r)*s*vFlow[i01] + r*s*vFlow[i11];
+    return { u, v };
+}
+
+function updateParticleCell(p) {
+    if (pointInCell(p.x, p.y, p.ci, p.cj)) {
+        const res = rsFromXY(p.x, p.y, p.ci, p.cj, p.r, p.s);
+        p.r = res.r; p.s = res.s; return;
+    }
+    for (let di = -1; di <= 1; di++) {
+        for (let dj = -1; dj <= 1; dj++) {
+            const ni = p.ci + di, nj = p.cj + dj;
+            if (ni < 0 || ni >= imax - 1 || nj < 0 || nj >= jmax - 1) continue;
+            if (pointInCell(p.x, p.y, ni, nj)) {
+                const res = rsFromXY(p.x, p.y, ni, nj, 0.5, 0.5);
+                p.ci = ni; p.cj = nj; p.r = res.r; p.s = res.s; return;
+            }
+        }
+    }
+    p.dead = true;
+}
+
+const PARTICLE_LIFETIME = 2000;
+const PARTICLE_COUNT = 500;
+
+function updateParticles() {
+    if (!particleCheck.checked) return;
+    while (particles.length < PARTICLE_COUNT) {
+        const j = Math.floor(Math.random() * (jmax - 1));
+        const t = Math.random();
+        const idx0 = getIdx(0, j), idx1 = getIdx(0, j + 1);
+        particles.push({
+            x: (1 - t) * gridX[idx0] + t * gridX[idx1],
+            y: (1 - t) * gridY[idx0] + t * gridY[idx1],
+            ci: 0, cj: j, r: 0, s: t, age: 0, dead: false
+        });
+    }
+
+    for (const p of particles) {
+        if (p.dead) continue;
+        const v1 = velocityAtParticle(p);
+        const p2 = { ci: p.ci, cj: p.cj, r: p.r, s: p.s, x: p.x + 0.5*dt*v1.u, y: p.y + 0.5*dt*v1.v };
+        updateParticleCell(p2); if (p2.dead) { p.dead = true; continue; }
+        const v2 = velocityAtParticle(p2);
+        const p3 = { ci: p.ci, cj: p.cj, r: p.r, s: p.s, x: p.x + 0.5*dt*v2.u, y: p.y + 0.5*dt*v2.v };
+        updateParticleCell(p3); if (p3.dead) { p.dead = true; continue; }
+        const v3 = velocityAtParticle(p3);
+        const p4 = { ci: p.ci, cj: p.cj, r: p.r, s: p.s, x: p.x + dt*v3.u, y: p.y + dt*v3.v };
+        updateParticleCell(p4); if (p4.dead) { p.dead = true; continue; }
+        const v4 = velocityAtParticle(p4);
+
+        p.x += (dt / 6) * (v1.u + 2*v2.u + 2*v3.u + v4.u);
+        p.y += (dt / 6) * (v1.v + 2*v2.v + 2*v3.v + v4.v);
+        p.age++;
+        updateParticleCell(p);
+    }
+    particles = particles.filter(p => !p.dead && p.age < PARTICLE_LIFETIME);
+}
+
+function drawParticles() {
+    if (!particleCheck.checked) return;
+    for (const p of particles) {
+        const sx = offsetX + (isRotated() ? -p.y : p.x) * scale;
+        const sy = offsetY - (isRotated() ?  p.x : p.y) * scale;
+        const alpha = Math.max(0.15, 1 - p.age / PARTICLE_LIFETIME);
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+        ctx.strokeStyle = `rgba(0, 0, 0, ${alpha})`;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath(); ctx.arc(sx, sy, 1.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+}
+
+function drawVelocityVectors() {
+    if (!vectorCheck.checked) return;
+    const skip = Math.max(1, Math.floor(imax / 35));
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillStyle   = 'rgba(0, 0, 0, 0.55)';
+    ctx.lineWidth = 0.9;
+    const rotated = isRotated();
+    for (let i = 0; i < imax; i += skip) {
+        for (let j = 0; j < jmax; j += skip) {
+            const idx = getIdx(i, j);
+            const x0 = offsetX + viewX(idx) * scale;
+            const y0 = offsetY - viewY(idx) * scale;
+            // Physical velocity
+            let u = uFlow[idx], v = vFlow[idx];
+            // Rotate to view coordinates for bend geometries
+            // viewX = -y, viewY = x  =>  velocity in view space: (u_view, v_view) = (-v, u)
+            if (rotated) {
+                const tmp = u; u = -v; v = tmp;
+            }
+            const mag = Math.hypot(u, v) + 1e-12;
+            const len = Math.min(18, 5 + 12 * mag / U_inf);
+            // Canvas Y is inverted
+            const x1 = x0 + len * u / mag;
+            const y1 = y0 - len * v / mag;
+
+            ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+
+            const angle = Math.atan2(-(y1 - y0), x1 - x0);
+            const headLen = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x1 - headLen * Math.cos(angle - 0.5), y1 + headLen * Math.sin(angle - 0.5));
+            ctx.lineTo(x1 - headLen * Math.cos(angle + 0.5), y1 + headLen * Math.sin(angle + 0.5));
+            ctx.closePath(); ctx.fill();
+        }
+    }
+}
+
+// =====================================================================
+//  7. Main solver (projection method)
 // =====================================================================
 function stepFlowSolver() {
     const aE = faceCoef.aE, bE = faceCoef.bE;
     const cN = faceCoef.cN, bN = faceCoef.bN;
     const Jm = metrics.J;
     const inletProfile = inletSelect.value;
-
-    // -- Boundary conditions -------------------------------------------
-    //for (let j = 0; j < jmax; j++) {
-    //    const t = j / (jmax - 1);
-    //    const y_loc = t - 0.5;
-    //    let u_in = U_inf;
-    //    if (inletProfile === 'parabolic') u_in = 1.5 * (1.0 - 4.0 * y_loc * y_loc);
-    //    uFlow[getIdx(0, j)] = u_in;
-    //    vFlow[getIdx(0, j)] = 0.0;
-    //}
-    //for (let i = 0; i < imax; i++) {
-    //    uFlow[getIdx(i, 0)] = 0.0; vFlow[getIdx(i, 0)] = 0.0;
-    //    uFlow[getIdx(i, jmax - 1)] = 0.0; vFlow[getIdx(i, jmax - 1)] = 0.0;
-    //}
-    //for (let j = 0; j < jmax; j++) {
-    //    uFlow[getIdx(imax - 1, j)] = uFlow[getIdx(imax - 2, j)];
-    //    vFlow[getIdx(imax - 1, j)] = vFlow[getIdx(imax - 2, j)];
-    //}
 
     // -- Stability check & dt ------------------------------------------
     let localMaxCfl = 0.0, localMaxDiff = 0.0;
@@ -643,7 +765,7 @@ function stepFlowSolver() {
         }
     }
 
-    // -- Boundary conditions -------------------------------------------
+    // -- RHS boundary conditions ---------------------------------------
     for (let j = 0; j < jmax; j++) {
         const c = ductSection(0), u_in = profile(j);
         rhsU[getIdx(0, j)] = u_in * c.tx; rhsV[getIdx(0, j)] = u_in * c.ty;
@@ -655,9 +777,9 @@ function stepFlowSolver() {
         rhsU[getIdx(i, jmax - 1)] = 0.0; rhsV[getIdx(i, jmax - 1)] = 0.0;
     }
 
-    // 出口流量を入口流量に一致させる（全体の質量保存）
+    // 出口流量を入口に一致させる
     const out = ductSection(imax - 1);
-    let open = 0.0;   // 内部点だけに1を与えたときの流量
+    let open = 0.0;
     for (let j = 0; j < jmax - 1; j++) {
         const a = getIdx(imax - 1, j), b = getIdx(imax - 1, j + 1);
         open += 0.5 * ((j > 0) + (j + 1 < jmax - 1)) * Math.hypot(gridX[b] - gridX[a], gridY[b] - gridY[a]);
@@ -672,7 +794,6 @@ function stepFlowSolver() {
     // -- Viscous term (implicit SOR) -----------------------------------
     const omega_u = 1.0;
     for (let iter = 0; iter < 10; iter++) {
-        // 4色順（掃引順による上下の偏りを防ぐ。jmaxは奇数にする）
         for (let color = 0; color < 4; color++)
         for (let i = 1 + (color >> 1); i < imax - 1; i += 2) {
             for (let j = 1 + (color & 1); j < jmax - 1; j += 2) {
@@ -726,7 +847,6 @@ function stepFlowSolver() {
     // -- Pressure Poisson (SOR) ----------------------------------------
     const omega_p = 1.8;
     for (let iter = 0; iter < 30; iter++) {
-        // 4色順（掃引順による上下の偏りを防ぐ。jmaxは奇数にする）
         for (let color = 0; color < 4; color++)
         for (let i = 1 + (color >> 1); i < imax - 1; i += 2) {
             for (let j = 1 + (color & 1); j < jmax - 1; j += 2) {
@@ -767,7 +887,7 @@ function stepFlowSolver() {
             vFlow[idx] = vFlowTmp[idx] - dt * (metrics.xi_y[idx] * pc_xi + metrics.eta_y[idx] * pc_eta);
         }
     }
-    // 全境界（流入・流出・壁）の値を反映
+    // 全境界を反映
     for (let i = 0; i < imax; i++) {
         for (let j = 0; j < jmax; j++) {
             if (i > 0 && i < imax - 1 && j > 0 && j < jmax - 1) continue;
@@ -778,7 +898,7 @@ function stepFlowSolver() {
 }
 
 // =====================================================================
-//  7. Rendering
+//  8. Rendering
 // =====================================================================
 function getDiscreteColor(value, minV, maxV, mode) {
     let norm = (value - minV) / (maxV - minV || 1.0);
@@ -882,214 +1002,188 @@ function renderGrid() {
     ctx.beginPath(); ctx.moveTo(px(0,0), py(0,0)); ctx.lineTo(px(0,jmax-1), py(0,jmax-1)); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(px(imax-1,0), py(imax-1,0)); ctx.lineTo(px(imax-1,jmax-1), py(imax-1,jmax-1)); ctx.stroke();
 
+    drawParticles();
+    drawVelocityVectors();
     drawInfoPanel();
     drawColorbarAndTicks(viewMode);
 }
 
 function drawColorbarAndTicks(viewMode) {
-            // ─── カラーバー描画（色境界＝目盛り） ────────────────────────────
-            if (viewMode !== 'grid') {
-                // モードごとの色帯定義（境界値と色）
-                const bands = viewMode === 'velocity' ? [
-                    { from: 0.000, to: 0.125, r:   0, g:   0, b: 180 },
-                    { from: 0.125, to: 0.250, r:  80, g:  80, b: 255 },
-                    { from: 0.250, to: 0.375, r: 180, g: 180, b: 255 },
-                    { from: 0.375, to: 0.500, r: 240, g: 240, b: 255 },
-                    { from: 0.500, to: 0.625, r: 255, g: 240, b: 240 },
-                    { from: 0.625, to: 0.750, r: 255, g: 180, b: 180 },
-                    { from: 0.750, to: 0.875, r: 255, g:  80, b:  80 },
-                    { from: 0.875, to: 1.000, r: 180, g:   0, b:   0 },
-                ].map(b => ({ ...b, fromV: b.from * 2.0, toV: b.to * 2.0 }))
-                : viewMode === 'pressure' ? [
-                    { from: 0.0000, to: 0.0909, r: 200, g:   0, b: 200, fromV: -1.20, toV: -1.00 },
-                    { from: 0.0909, to: 0.1818, r: 110, g:   0, b: 220, fromV: -1.00, toV: -0.80 },
-                    { from: 0.1818, to: 0.2727, r:   0, g:  60, b: 240, fromV: -0.80, toV: -0.60 },
-                    { from: 0.2727, to: 0.3636, r:   0, g: 140, b: 255, fromV: -0.60, toV: -0.40 },
-                    { from: 0.3636, to: 0.4545, r:   0, g: 210, b: 255, fromV: -0.40, toV: -0.20 },
-                    { from: 0.4545, to: 0.5455, r:   0, g: 200, b: 150, fromV: -0.20, toV:  0.00 },
-                    { from: 0.5455, to: 0.6364, r:   0, g: 160, b:  70, fromV:  0.00, toV:  0.20 },
-                    { from: 0.6364, to: 0.7273, r: 130, g: 200, b:  60, fromV:  0.20, toV:  0.40 },
-                    { from: 0.7273, to: 0.8182, r: 200, g: 200, b:  30, fromV:  0.40, toV:  0.60 },
-                    { from: 0.8182, to: 0.9091, r: 240, g: 120, b:  20, fromV:  0.60, toV:  0.80 },
-                    { from: 0.9091, to: 1.0000, r: 240, g:  10, b:  10, fromV:  0.80, toV:  1.00 },
-                ]
-                : /* vorticity */ [
-                    { from: 0.000, to: 0.100, r: 100, g:   0, b: 200 },
-                    { from: 0.100, to: 0.250, r:   0, g: 100, b: 255 },
-                    { from: 0.250, to: 0.450, r:   0, g: 220, b: 255 },
-                    { from: 0.450, to: 0.550, r: 127, g: 127, b: 127 },
-                    { from: 0.550, to: 0.750, r: 240, g: 230, b:   0 },
-                    { from: 0.750, to: 0.900, r: 255, g: 110, b:   0 },
-                    { from: 0.900, to: 1.000, r: 255, g:   0, b:   0 },
-                ].map(b => ({ ...b, fromV: -10 + b.from * 20, toV: -10 + b.to * 20 }));
+    if (viewMode !== 'grid') {
+        const bands = viewMode === 'velocity' ? [
+            { from: 0.000, to: 0.125, r:   0, g:   0, b: 180 },
+            { from: 0.125, to: 0.250, r:  80, g:  80, b: 255 },
+            { from: 0.250, to: 0.375, r: 180, g: 180, b: 255 },
+            { from: 0.375, to: 0.500, r: 240, g: 240, b: 255 },
+            { from: 0.500, to: 0.625, r: 255, g: 240, b: 240 },
+            { from: 0.625, to: 0.750, r: 255, g: 180, b: 180 },
+            { from: 0.750, to: 0.875, r: 255, g:  80, b:  80 },
+            { from: 0.875, to: 1.000, r: 180, g:   0, b:   0 },
+        ].map(b => ({ ...b, fromV: b.from * 2.0, toV: b.to * 2.0 }))
+        : viewMode === 'pressure' ? [
+            { from: 0.0000, to: 0.0909, r: 200, g:   0, b: 200, fromV: -1.20, toV: -1.00 },
+            { from: 0.0909, to: 0.1818, r: 110, g:   0, b: 220, fromV: -1.00, toV: -0.80 },
+            { from: 0.1818, to: 0.2727, r:   0, g:  60, b: 240, fromV: -0.80, toV: -0.60 },
+            { from: 0.2727, to: 0.3636, r:   0, g: 140, b: 255, fromV: -0.60, toV: -0.40 },
+            { from: 0.3636, to: 0.4545, r:   0, g: 210, b: 255, fromV: -0.40, toV: -0.20 },
+            { from: 0.4545, to: 0.5455, r:   0, g: 200, b: 150, fromV: -0.20, toV:  0.00 },
+            { from: 0.5455, to: 0.6364, r:   0, g: 160, b:  70, fromV:  0.00, toV:  0.20 },
+            { from: 0.6364, to: 0.7273, r: 130, g: 200, b:  60, fromV:  0.20, toV:  0.40 },
+            { from: 0.7273, to: 0.8182, r: 200, g: 200, b:  30, fromV:  0.40, toV:  0.60 },
+            { from: 0.8182, to: 0.9091, r: 240, g: 120, b:  20, fromV:  0.60, toV:  0.80 },
+            { from: 0.9091, to: 1.0000, r: 240, g:  10, b:  10, fromV:  0.80, toV:  1.00 },
+        ]
+        : /* vorticity */ [
+            { from: 0.000, to: 0.100, r: 100, g:   0, b: 200 },
+            { from: 0.100, to: 0.250, r:   0, g: 100, b: 255 },
+            { from: 0.250, to: 0.450, r:   0, g: 220, b: 255 },
+            { from: 0.450, to: 0.550, r: 127, g: 127, b: 127 },
+            { from: 0.550, to: 0.750, r: 240, g: 230, b:   0 },
+            { from: 0.750, to: 0.900, r: 255, g: 110, b:   0 },
+            { from: 0.900, to: 1.000, r: 255, g:   0, b:   0 },
+        ].map(b => ({ ...b, fromV: -10 + b.from * 20, toV: -10 + b.to * 20 }));
 
-                const label = viewMode === 'velocity' ? '|u|' : viewMode === 'pressure' ? 'p' : 'ω';
-                const cbH = Math.floor((canvas.height - 48) / 2);
-                const cbW = 16;
-                const cbX = 38;   // 左辺目盛りラベル幅を避ける
-                const cbY = canvas.height - cbH - 28;  // 下辺目盛りラベル高さを避ける
+        const label = viewMode === 'velocity' ? '|u|' : viewMode === 'pressure' ? 'p' : 'ω';
+        const cbH = Math.floor((canvas.height - 48) / 2);
+        const cbW = 16;
+        const cbX = 38;
+        const cbY = canvas.height - cbH - 28;
 
-                ctx.save();
+        ctx.save();
 
-                // 色帯を境界ピッタリで描画
-                bands.forEach(b => {
-                    const y0 = cbY + (1 - b.to)   * cbH;
-                    const y1 = cbY + (1 - b.from) * cbH;
-                    ctx.fillStyle = `rgb(${b.r},${b.g},${b.b})`;
-                    ctx.fillRect(cbX, y0, cbW, y1 - y0 + 0.5);
-                });
+        bands.forEach(b => {
+            const y0 = cbY + (1 - b.to)   * cbH;
+            const y1 = cbY + (1 - b.from) * cbH;
+            ctx.fillStyle = `rgb(${b.r},${b.g},${b.b})`;
+            ctx.fillRect(cbX, y0, cbW, y1 - y0 + 0.5);
+        });
 
-                // 枠
-                ctx.strokeStyle = 'rgba(60,60,60,0.5)';
+        ctx.strokeStyle = 'rgba(60,60,60,0.5)';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(cbX, cbY, cbW, cbH);
+
+        ctx.font = 'bold 11px "Helvetica Neue", Arial, sans-serif';
+        ctx.fillStyle = '#333';
+        ctx.textAlign = 'center';
+        ctx.fillText(label, cbX + cbW / 2, cbY - 7);
+
+        ctx.font = '10px "Helvetica Neue", Arial, sans-serif';
+        ctx.textAlign = 'left';
+        const drawn = new Set();
+        bands.forEach(b => {
+            [b.from, b.to].forEach((norm, ki) => {
+                const val = ki === 0 ? b.fromV : b.toV;
+                const key = norm.toFixed(6);
+                if (drawn.has(key)) return;
+                drawn.add(key);
+                const py = cbY + (1 - norm) * cbH;
+                ctx.strokeStyle = 'rgba(0,0,0,0.25)';
                 ctx.lineWidth = 0.8;
-                ctx.strokeRect(cbX, cbY, cbW, cbH);
+                ctx.beginPath(); ctx.moveTo(cbX, py); ctx.lineTo(cbX + cbW, py); ctx.stroke();
+                ctx.strokeStyle = 'rgba(60,60,60,0.6)';
+                ctx.lineWidth = 0.8;
+                ctx.beginPath(); ctx.moveTo(cbX + cbW, py); ctx.lineTo(cbX + cbW + 4, py); ctx.stroke();
+                const lbl = parseFloat(val.toPrecision(3)).toString();
+                ctx.fillStyle = '#222';
+                ctx.fillText(lbl, cbX + cbW + 6, py + 3.5);
+            });
+        });
 
-                // ラベル（label名）
-                ctx.font = 'bold 11px "Helvetica Neue", Arial, sans-serif';
-                ctx.fillStyle = '#333';
-                ctx.textAlign = 'center';
-                ctx.fillText(label, cbX + cbW / 2, cbY - 7);
+        ctx.restore();
+    }
 
-                // 境界線＋境界値ラベル（右側に出す）
-                ctx.font = '10px "Helvetica Neue", Arial, sans-serif';
-                ctx.textAlign = 'left';
-                const drawn = new Set();
-                bands.forEach(b => {
-                    [b.from, b.to].forEach((norm, ki) => {
-                        const val = ki === 0 ? b.fromV : b.toV;
-                        const key = norm.toFixed(6);
-                        if (drawn.has(key)) return;
-                        drawn.add(key);
-                        const py = cbY + (1 - norm) * cbH;
-                        // 境界線
-                        ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-                        ctx.lineWidth = 0.8;
-                        ctx.beginPath(); ctx.moveTo(cbX, py); ctx.lineTo(cbX + cbW, py); ctx.stroke();
-                        // 右にティック＋ラベル
-                        ctx.strokeStyle = 'rgba(60,60,60,0.6)';
-                        ctx.lineWidth = 0.8;
-                        ctx.beginPath(); ctx.moveTo(cbX + cbW, py); ctx.lineTo(cbX + cbW + 4, py); ctx.stroke();
-                        const lbl = parseFloat(val.toPrecision(3)).toString();
-                        ctx.fillStyle = '#222';
-                        ctx.fillText(lbl, cbX + cbW + 6, py + 3.5);
-                    });
-                });
+    {
+        const W = canvas.width;
+        const H = canvas.height;
+        const tickLen = 6;
+        const minorTickLen = 3;
+        const tickColor = 'rgba(80, 80, 80, 0.85)';
+        const labelColor = '#333333';
 
-                ctx.restore();
-            }
-            // ─────────────────────────────────────────────────────────────────
+        const xMin = -offsetX / scale;
+        const xMax = (W - offsetX) / scale;
+        const yMax =  offsetY / scale;
+        const yMin = (offsetY - H) / scale;
 
-            // ─── 枠メモリ（目盛り）描画 ───────────────────────────────────────
-            {
-                const W = canvas.width;
-                const H = canvas.height;
-                const tickLen = 6;       // 大目盛りの長さ（px）
-                const minorTickLen = 3;  // 小目盛りの長さ（px）
-                const tickColor = 'rgba(80, 80, 80, 0.85)';
-                const labelColor = '#333333';
-                const bgColor = 'rgba(245, 245, 245, 0.88)';
+        function niceStep(range, maxTicks) {
+            if (!isFinite(range) || range <= 0) return 1;
+            const raw = range / maxTicks;
+            if (!isFinite(raw) || raw <= 0) return 1;
+            const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+            const norm = raw / mag;
+            let step;
+            if      (norm < 1.5) step = 1.0;
+            else if (norm < 3.5) step = 2.0;
+            else if (norm < 7.5) step = 5.0;
+            else                 step = 10.0;
+            return step * mag;
+        }
 
-                // 物理座標→canvas座標: px = offsetX + x*scale,  py = offsetY - y*scale
-                // → x = (px - offsetX)/scale,  y = (offsetY - py)/scale
-                // 画面に映っている物理座標の範囲
-                const xMin = -offsetX / scale;
-                const xMax = (W - offsetX) / scale;
-                const yMax =  offsetY / scale;
-                const yMin = (offsetY - H) / scale;
+        const majorStep = niceStep(xMax - xMin, 8);
+        const minorDiv  = 5;
+        const minorStep = majorStep / minorDiv;
 
-                // 目盛り間隔を画面幅に合わせて自動選択
-                function niceStep(range, maxTicks) {
-                    if (!isFinite(range) || range <= 0) return 1;
-                    const raw = range / maxTicks;
-                    if (!isFinite(raw) || raw <= 0) return 1;
-                    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
-                    const norm = raw / mag;
-                    let step;
-                    if      (norm < 1.5) step = 1.0;
-                    else if (norm < 3.5) step = 2.0;
-                    else if (norm < 7.5) step = 5.0;
-                    else                 step = 10.0;
-                    return step * mag;
-                }
+        ctx.save();
+        ctx.font = '10px "Helvetica Neue", Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
 
-                const majorStep = niceStep(xMax - xMin, 8);
-                const minorDiv  = 5;  // 大目盛り1個あたり小目盛り数
-                const minorStep = majorStep / minorDiv;
+        const xStart = Math.ceil(xMin / minorStep) * minorStep;
+        let xIdx = 0;
+        for (let x = xStart; x <= xMax + minorStep * 0.5; x += minorStep, xIdx++) {
+            const px_ = Math.round(offsetX + x * scale);
+            if (px_ < 0 || px_ > W) continue;
+            const isMajor = (Math.round(xStart / minorStep) + xIdx) % minorDiv === 0;
+            const tLen = isMajor ? tickLen : minorTickLen;
 
-                ctx.save();
-                ctx.font = '10px "Helvetica Neue", Arial, sans-serif';
-                ctx.textAlign = 'center';
+            ctx.strokeStyle = tickColor;
+            ctx.lineWidth = isMajor ? 1.2 : 0.7;
+            ctx.beginPath(); ctx.moveTo(px_, 0); ctx.lineTo(px_, tLen); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(px_, H); ctx.lineTo(px_, H - tLen); ctx.stroke();
+
+            if (isMajor) {
+                const _xs = x.toFixed(Math.max(0, -Math.floor(Math.log10(majorStep)) + 1));
+                const label = (Math.abs(x) < majorStep * 1e-9) ? '0' : (_xs.includes('.') ? _xs.replace(/\.?0+$/, '') : _xs);
+                ctx.fillStyle = labelColor;
+                ctx.fillText(label, px_, tickLen + 2);
+                ctx.textBaseline = 'bottom';
+                ctx.fillStyle = labelColor;
+                ctx.fillText(label, px_, H - tickLen - 2);
                 ctx.textBaseline = 'top';
-
-                // ── 上辺・下辺（X軸） ──
-                const xStart = Math.ceil(xMin / minorStep) * minorStep;
-                let xIdx = 0;
-                for (let x = xStart; x <= xMax + minorStep * 0.5; x += minorStep, xIdx++) {
-                    const px = Math.round(offsetX + x * scale);
-                    if (px < 0 || px > W) continue;
-                    const isMajor = (Math.round(xStart / minorStep) + xIdx) % minorDiv === 0;
-                    const tLen = isMajor ? tickLen : minorTickLen;
-
-                    // 上辺
-                    ctx.strokeStyle = tickColor;
-                    ctx.lineWidth = isMajor ? 1.2 : 0.7;
-                    ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, tLen); ctx.stroke();
-                    // 下辺
-                    ctx.beginPath(); ctx.moveTo(px, H); ctx.lineTo(px, H - tLen); ctx.stroke();
-
-                    if (isMajor) {
-                        const _xs = x.toFixed(Math.max(0, -Math.floor(Math.log10(majorStep)) + 1));
-                        const label = (Math.abs(x) < majorStep * 1e-9) ? '0' : (_xs.includes('.') ? _xs.replace(/\.?0+$/, '') : _xs);
-                        // 上辺ラベル
-                        const tw = ctx.measureText(label).width;
-                        ctx.fillStyle = labelColor;
-                        ctx.fillText(label, px, tickLen + 2);
-                        // 下辺ラベル
-                        ctx.textBaseline = 'bottom';
-                        ctx.fillStyle = labelColor;
-                        ctx.fillText(label, px, H - tickLen - 2);
-                        ctx.textBaseline = 'top';
-                    }
-                }
-
-                // ── 左辺・右辺（Y軸） ──
-                const yStep = niceStep(yMax - yMin, 5);
-                const yMinorStep = yStep / minorDiv;
-                const yStart = Math.ceil(yMin / yMinorStep) * yMinorStep;
-                ctx.textAlign = 'left';
-                ctx.textBaseline = 'middle';
-                let yIdx = 0;
-                for (let y = yStart; y <= yMax + yMinorStep * 0.5; y += yMinorStep, yIdx++) {
-                    const py = Math.round(offsetY - y * scale);
-                    if (py < 0 || py > H) continue;
-                    const isMajor = (Math.round(yStart / yMinorStep) + yIdx) % minorDiv === 0;
-                    const tLen = isMajor ? tickLen : minorTickLen;
-
-                    ctx.strokeStyle = tickColor;
-                    ctx.lineWidth = isMajor ? 1.2 : 0.7;
-                    // 左辺
-                    ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(tLen, py); ctx.stroke();
-                    // 右辺
-                    ctx.beginPath(); ctx.moveTo(W, py); ctx.lineTo(W - tLen, py); ctx.stroke();
-
-                    if (isMajor) {
-                        const _ys = y.toFixed(Math.max(0, -Math.floor(Math.log10(yStep)) + 1));
-                        const label = (Math.abs(y) < yStep * 1e-9) ? '0' : (_ys.includes('.') ? _ys.replace(/\.?0+$/, '') : _ys);
-                        const tw = ctx.measureText(label).width;
-                        // 左辺ラベル
-                        ctx.fillStyle = labelColor;
-                        ctx.textAlign = 'left';
-                        ctx.fillText(label, tLen + 3, py);
-                        // 右辺ラベル
-                        ctx.textAlign = 'right';
-                        ctx.fillStyle = labelColor;
-                        ctx.fillText(label, W - tLen - 3, py);
-                        ctx.textAlign = 'left';
-                    }
-                }
-                ctx.restore();
             }
-            // ─────────────────────────────────────────────────────────────────
+        }
+
+        const yStep = niceStep(yMax - yMin, 5);
+        const yMinorStep = yStep / minorDiv;
+        const yStart = Math.ceil(yMin / yMinorStep) * yMinorStep;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        let yIdx = 0;
+        for (let y = yStart; y <= yMax + yMinorStep * 0.5; y += yMinorStep, yIdx++) {
+            const py_ = Math.round(offsetY - y * scale);
+            if (py_ < 0 || py_ > H) continue;
+            const isMajor = (Math.round(yStart / yMinorStep) + yIdx) % minorDiv === 0;
+            const tLen = isMajor ? tickLen : minorTickLen;
+
+            ctx.strokeStyle = tickColor;
+            ctx.lineWidth = isMajor ? 1.2 : 0.7;
+            ctx.beginPath(); ctx.moveTo(0, py_); ctx.lineTo(tLen, py_); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(W, py_); ctx.lineTo(W - tLen, py_); ctx.stroke();
+
+            if (isMajor) {
+                const _ys = y.toFixed(Math.max(0, -Math.floor(Math.log10(yStep)) + 1));
+                const label = (Math.abs(y) < yStep * 1e-9) ? '0' : (_ys.includes('.') ? _ys.replace(/\.?0+$/, '') : _ys);
+                ctx.fillStyle = labelColor;
+                ctx.textAlign = 'left';
+                ctx.fillText(label, tLen + 3, py_);
+                ctx.textAlign = 'right';
+                ctx.fillStyle = labelColor;
+                ctx.fillText(label, W - tLen - 3, py_);
+                ctx.textAlign = 'left';
+            }
+        }
+        ctx.restore();
+    }
 }
 
 function computeVorticity(i, j) {
@@ -1110,8 +1204,6 @@ function computeVorticity(i, j) {
     return dv_dx - du_dy;
 }
 
-// 平面ポアズイユ流との比較（H = U = 1）
-//   u(y) = 6y(1-y),  dp/dx = -12/Re
 function poiseuilleError() {
     const at = x => { let i = 0; while (i < imax - 1 && gridX[getIdx(i, 0)] < x) i++; return i; };
     const i = at(7.5);
@@ -1171,16 +1263,14 @@ function drawInfoPanel() {
 }
 
 // =====================================================================
-//  8. Event loop
+//  9. Event loop
 // =====================================================================
 function updateParamsFromUi() {
     let rawRe = parseFloat(reInput.value);
     if (isNaN(rawRe)) rawRe = 500;
     Re = Math.max(100, Math.min(5000, rawRe));
     reInput.value = Re;
-
-    // 格子はReから自動決定（流れ方向は共通基準）
-    jmax = Math.round(10 * Math.log10(Re)) | 1;   // 奇数
+    jmax = Math.round(10 * Math.log10(Re)) | 1;
     imax = streamwisePoints().length;
 }
 
@@ -1193,7 +1283,10 @@ function updateAndRender() {
 
 function cfdLoop() {
     if (!isCfdRunning) return;
-    for (let step = 0; step < 3; step++) stepFlowSolver();
+    for (let step = 0; step < 3; step++) {
+        stepFlowSolver();
+        updateParticles();
+    }
     renderGrid();
     requestAnimationFrame(cfdLoop);
 }
@@ -1213,16 +1306,17 @@ const perturbBtn = document.getElementById('perturbBtn');
 perturbBtn.addEventListener('click', () => { addPerturbation(); renderGrid(); });
 shapeSelect.addEventListener('change', () => { perturbBtn.disabled = shapeSelect.value.startsWith('bend'); });
 viewModeSelect.addEventListener('change', renderGrid);
+particleCheck.addEventListener('change', renderGrid);
+vectorCheck.addEventListener('change', renderGrid);
 shapeSelect.addEventListener('change', () => { updateAndRender(); fitView(); renderGrid(); });
 inletSelect.addEventListener('change', updateAndRender);
-reInput.addEventListener('change', updateAndRender);   // 流れ場を初期化
+reInput.addEventListener('change', updateAndRender);
 reInput.addEventListener('input', () => {
     const v = parseInt(reInput.value);
     if (isNaN(v) || v < 100 || v > 5000) return;
     updateAndRender();
 });
 
-// CSS縮小表示でもカーソル位置がずれないよう、canvas座標に換算する
 function toCanvas(e) {
     const r = canvas.getBoundingClientRect();
     return { x: (e.clientX - r.left) * canvas.width / r.width,
@@ -1247,7 +1341,6 @@ canvas.addEventListener('mousemove', (e) => {
 });
 window.addEventListener('mouseup', () => { isDragging = false; });
 
-// Initial run
 updateParamsFromUi();
 generateGridTFI();
 initCfdBuffers();
