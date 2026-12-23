@@ -843,7 +843,7 @@ function renderGrid() {
                     color = getDiscreteColor(Math.hypot(u, v), 0.0, 2.0, 'colormap_velocity');
                 } else if (viewMode === 'pressure' && pFlow) {
                     const p = 0.25 * (pFlow[idx00] + pFlow[idx10] + pFlow[idx11] + pFlow[idx01]);
-                    color = getDiscreteColor(p, -1.0, 1.75, 'colormap_pressure');
+                    color = getDiscreteColor(p, -1.2, 1.0, 'colormap_pressure');
                 } else if (viewMode === 'vorticity' && uFlow && vFlow) {
                     const vort = computeVorticity(i, j);
                     color = getDiscreteColor(vort, -10.0, 10.0, 'colormap_vorticity');
@@ -901,17 +901,17 @@ function drawColorbarAndTicks(viewMode) {
                     { from: 0.875, to: 1.000, r: 180, g:   0, b:   0 },
                 ].map(b => ({ ...b, fromV: b.from * 2.0, toV: b.to * 2.0 }))
                 : viewMode === 'pressure' ? [
-                    { from: 0.0000, to: 0.0909, r: 200, g:   0, b: 200, fromV: -1.00, toV: -0.75 },
-                    { from: 0.0909, to: 0.1818, r: 110, g:   0, b: 220, fromV: -0.75, toV: -0.50 },
-                    { from: 0.1818, to: 0.2727, r:   0, g:  60, b: 240, fromV: -0.50, toV: -0.25 },
-                    { from: 0.2727, to: 0.3636, r:   0, g: 140, b: 255, fromV: -0.25, toV:  0.00 },
-                    { from: 0.3636, to: 0.4545, r:   0, g: 210, b: 255, fromV:  0.00, toV:  0.25 },
-                    { from: 0.4545, to: 0.5455, r:   0, g: 200, b: 150, fromV:  0.25, toV:  0.50 },
-                    { from: 0.5455, to: 0.6364, r:   0, g: 160, b:  70, fromV:  0.50, toV:  0.75 },
-                    { from: 0.6364, to: 0.7273, r: 130, g: 200, b:  60, fromV:  0.75, toV:  1.00 },
-                    { from: 0.7273, to: 0.8182, r: 200, g: 200, b:  30, fromV:  1.00, toV:  1.25 },
-                    { from: 0.8182, to: 0.9091, r: 240, g: 120, b:  20, fromV:  1.25, toV:  1.50 },
-                    { from: 0.9091, to: 1.0000, r: 240, g:  10, b:  10, fromV:  1.50, toV:  1.75 },
+                    { from: 0.0000, to: 0.0909, r: 200, g:   0, b: 200, fromV: -1.20, toV: -1.00 },
+                    { from: 0.0909, to: 0.1818, r: 110, g:   0, b: 220, fromV: -1.00, toV: -0.80 },
+                    { from: 0.1818, to: 0.2727, r:   0, g:  60, b: 240, fromV: -0.80, toV: -0.60 },
+                    { from: 0.2727, to: 0.3636, r:   0, g: 140, b: 255, fromV: -0.60, toV: -0.40 },
+                    { from: 0.3636, to: 0.4545, r:   0, g: 210, b: 255, fromV: -0.40, toV: -0.20 },
+                    { from: 0.4545, to: 0.5455, r:   0, g: 200, b: 150, fromV: -0.20, toV:  0.00 },
+                    { from: 0.5455, to: 0.6364, r:   0, g: 160, b:  70, fromV:  0.00, toV:  0.20 },
+                    { from: 0.6364, to: 0.7273, r: 130, g: 200, b:  60, fromV:  0.20, toV:  0.40 },
+                    { from: 0.7273, to: 0.8182, r: 200, g: 200, b:  30, fromV:  0.40, toV:  0.60 },
+                    { from: 0.8182, to: 0.9091, r: 240, g: 120, b:  20, fromV:  0.60, toV:  0.80 },
+                    { from: 0.9091, to: 1.0000, r: 240, g:  10, b:  10, fromV:  0.80, toV:  1.00 },
                 ]
                 : /* vorticity */ [
                     { from: 0.000, to: 0.100, r: 100, g:   0, b: 200 },
