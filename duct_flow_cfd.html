@@ -1,0 +1,1258 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>Web CFD - 2D Duct Flow (H-topology TFI grid)</title>
+    <style>
+        body {
+            font-family: 'Helvetica Neue', Arial, sans-serif;
+            background: #fafafa;
+            color: #333;
+            text-align: center;
+            margin: 0;
+            padding: 10px 20px;
+        }
+        .container { max-width: 1200px; margin: 0 auto; }
+        h1 { font-size: 22px; color: #222; margin-bottom: 5px; }
+        p { font-size: 13px; color: #666; margin-top: 0; margin-bottom: 15px; }
+        .control-panel {
+            background: white; padding: 10px 15px; border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.06); margin-bottom: 15px;
+            display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px;
+        }
+        .control-group { text-align: left; display: flex; flex-direction: column; justify-content: space-between; }
+        .highlight-group { border-left: 3px solid navy; padding-left: 10px; }
+        .cfd-group { border-left: 3px solid grey; padding-left: 10px; }
+        .diag-group { border-left: 3px solid brown; padding-left: 10px; }
+        label { font-weight: bold; font-size: 11px; display: block; margin-bottom: 3px; color: #555; }
+        .input-item { margin-bottom: 6px; }
+        .input-item:last-child { margin-bottom: 0; }
+        input[type="number"], select, button {
+            width: 100%; box-sizing: border-box; padding: 4px 6px; font-size: 12px;
+            border: 1px solid #ccc; border-radius: 4px; background: white;
+        }
+        button {
+            background: #9b59b6; color: white; border: none; font-weight: bold;
+            cursor: pointer; transition: background 0.2s;
+        }
+        button:disabled { opacity: 0.4; cursor: default; }
+        button:hover { background: #8e44ad; }
+        button:active { background: #7d3c98; }
+        .btn-cfd { background: #e67e22; }
+        .btn-cfd:hover { background: #d35400; }
+        .btn-container { display: flex; gap: 5px; }
+        canvas {
+            background: #ffffff; border: 1px solid #e0e0e0; border-radius: 6px;
+            box-shadow: 0 6px 16px rgba(0,0,0,0.08); max-width: 100%; height: auto; cursor: grab;
+        }
+        canvas:active { cursor: grabbing; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Web CFD - Duct Flow</h1>
+        <p>The unsteady flow through a duct is simulated, solving the incompressible 2D Navier-Stokes equations via the Finite Difference Method (FDM).</p>
+
+        <div class="control-panel">
+            <div class="control-group highlight-group">
+                <div class="input-item">
+                    <label for="shapeSelect">Duct geometry:</label>
+                    <select id="shapeSelect">
+                        <option value="straight">Straight channel (development)</option>
+                        <option value="venturi" selected>Venturi (Bernoulli)</option>
+                        <option value="step">Sudden expansion (separation)</option>
+                        <option value="chamber">Expansion chamber (jet)</option>
+                        <option value="bend_90">90-degree bend, gentle (weak separation)</option>
+                        <option value="bend_sharp">90-degree bend, sharp (separation)</option>
+                    </select>
+                </div>
+            </div>
+            <div class="control-group cfd-group">
+                <div class="input-item">
+                    <label for="reInput">Reynolds number (100~5000):</label>
+                    <input type="number" id="reInput" min="100" max="5000" step="100" value="1000">
+                </div>
+                <div class="input-item">
+                    <label for="inletSelect">Inlet profile:</label>
+                    <select id="inletSelect">
+                        <option value="uniform" selected>Uniform</option>
+                        <option value="parabolic">Parabolic</option>
+                    </select>
+                </div>
+            </div>
+            <div class="control-group diag-group">
+                <div class="input-item">
+                    <label>Simulation:</label>
+                    <div class="btn-container">
+                        <button id="toggleCfdBtn" class="btn-cfd">Start</button>
+                        <button id="resetCfdBtn" style="background:#7f8c8d; color:white; border:none;">Refresh</button>
+                        <button id="perturbBtn" title="対称性を崩す撹乱を一度だけ与える">Perturb</button>
+                    </div>
+                </div>
+                <div class="input-item">
+                    <label for="viewModeSelect">Visualization:</label>
+                    <select id="viewModeSelect">
+                        <option value="grid">Computational grid</option>
+                        <option value="velocity">Velocity magnitude: |u|</option>
+                        <option value="pressure">Pressure: p</option>
+                        <option value="vorticity" selected>Vorticity: ω</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <canvas id="gridCanvas" width="1200" height="600"></canvas>
+
+        <div style="margin-top: 10px; margin-bottom: 10px; display: flex; justify-content: center; align-items: center; gap: 10px;">
+            <span style="font-size: 13px; color: #555; font-weight: 500;">
+                If you wish to support my work,
+            </span>
+            <a href="https://www.buymeacoffee.com/kazuakiuchibori" target="_blank" style="display: inline-block; vertical-align: middle;">
+                <img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png"
+                     alt="Buy Me A Coffee"
+                     style="height: 32px !important; width: 115px !important; border-radius: 5px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); display: block;">
+            </a>
+        </div>
+
+        <p style="font-size: 12px; color: #888;">
+            Copyright (c) 2026 Kazuaki Uchibori
+        </p>
+
+        <p style="font-size: 12px; color: #888;">
+            Source code is licensed under the
+            <a href="https://opensource.org/license/mit" target="_blank">MIT License</a>.
+        </p>
+
+        <div style="font-size: 12px; color: #888; display: flex;
+                    justify-content: center; align-items: center;
+                    gap: 18px; margin-top: 8px; flex-wrap: wrap;">
+
+            <a href="https://kazuakiuchibori.github.io/simulation/index.html">Home</a>
+            <a href="https://kazuakiuchibori.github.io/simulation/terms.html" target="_blank">Terms of Use</a>
+            <a href="https://github.com/kazuakiuchibori/simulation" target="_blank" rel="noopener noreferrer">Source Code</a>
+        </div>
+    </div>
+
+<script>
+// =====================================================================
+//  Duct-Flow CFD  --  H-topology body-fitted grid via TFI
+//  Boundary correspondence:
+//    i = 0          -> inlet face    (left)
+//    i = imax-1     -> outlet face   (right)
+//    j = 0          -> lower wall    (bottom)
+//    j = jmax-1     -> upper wall    (top)
+//  Interior: Transfinite Interpolation (TFI) with cosine wall clustering.
+//  No elliptic smoothing.
+// =====================================================================
+const canvas = document.getElementById('gridCanvas');
+const ctx = canvas.getContext('2d');
+
+const viewModeSelect = document.getElementById('viewModeSelect');
+const toggleCfdBtn   = document.getElementById('toggleCfdBtn');
+const resetCfdBtn  = document.getElementById('resetCfdBtn');
+const reInput      = document.getElementById('reInput');
+const inletSelect  = document.getElementById('inletSelect');
+const shapeSelect  = document.getElementById('shapeSelect');
+
+// -- Settings ---------------------------------------------------------
+let imax = 60, jmax = 30;
+let Re = 500;
+const U_inf = 1.0;
+
+// -- Grid & metrics ---------------------------------------------------
+let gridX = null, gridY = null;
+let metrics = null, faceCoef = null;
+
+// -- Flow variables ---------------------------------------------------
+let uFlow = null, vFlow = null, pFlow = null;
+let uFlowTmp = null, vFlowTmp = null;
+let rhsU = null, rhsV = null;
+let JU = null, JV = null, src = null;
+
+// -- Simulation state -------------------------------------------------
+let isCfdRunning = false;
+let dt = 0.0001;
+const targetCFL = 0.5;
+let cfdStepCount = 0;
+let cfdTotalTime = 0.0;
+let maxCflGlobal = 0.0;
+let maxDiffGlobal = 0.0;
+
+const getIdx = (i, j) => i * jmax + j;
+
+// -- View (zoom / pan) ------------------------------------------------
+let scale = 100.0, offsetX = 0, offsetY = 0;
+let isDragging = false, startX = 0, startY = 0;
+
+// 表示座標：曲がり管は反時計回りに90度回転して横長に表示する（計算座標は変えない）
+const isRotated = () => shapeSelect.value.startsWith('bend');
+const viewX = k => isRotated() ? -gridY[k] : gridX[k];
+const viewY = k => isRotated() ?  gridX[k] : gridY[k];
+
+function fitView() {
+    let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+    for (let k = 0; k < gridX.length; k++) {
+        xmin = Math.min(xmin, viewX(k)); xmax = Math.max(xmax, viewX(k));
+        ymin = Math.min(ymin, viewY(k)); ymax = Math.max(ymax, viewY(k));
+    }
+    // 左右はカラーバー、上下は目盛りラベルの分を空ける
+    scale = Math.min((canvas.width - 200) / (xmax - xmin), (canvas.height - 60) / (ymax - ymin));
+    offsetX = canvas.width / 2 - 0.5 * (xmin + xmax) * scale;
+    offsetY = canvas.height / 2 + 0.5 * (ymin + ymax) * scale;
+}
+
+// =====================================================================
+//  1. Define the 4 boundary curves
+//     bottom/top: length = imax (along streamwise)
+//     left/right: length = jmax (along wall-normal, from bottom to top)
+// =====================================================================
+// ---- 全形状共通の格子基準 --------------------------------------------
+//  流れ方向の格子は全形状で同一（流路長18H、形状部は s = 2~6 内）
+//  s <= 9H は等間隔 dx0 = 2.5/(jmax-1)、
+//  以降は公比1.04で 5*dx0 まで粗くする（下流の渦を減衰）
+function streamwisePoints() {
+    const xe = 6.0;                     // 形状部の終端
+    const L = xe + 12.0, dx0 = 2.5 / (jmax - 1);
+    const nf = Math.ceil((xe + 3.0) / dx0);
+    const x = Array.from({ length: nf + 1 }, (_, i) => i * dx0);
+    for (let h = dx0; x[x.length - 1] < L - 1e-9; ) {
+        h = Math.min(h * 1.04, 5.0 * dx0);
+        x.push(x[x.length - 1] + h);
+    }
+    // 終端がLに一致するよう粗い区間を縮める
+    const k = (L - x[nf]) / (x[x.length - 1] - x[nf]);
+    return x.map((v, i) => i <= nf ? v : x[nf] + (v - x[nf]) * k);
+}
+
+function defineBoundaryCurves() {
+    const shape = shapeSelect.value;
+    const bottomX = new Float64Array(imax);
+    const bottomY = new Float64Array(imax);
+    const topX    = new Float64Array(imax);
+    const topY    = new Float64Array(imax);
+    const leftX   = new Float64Array(jmax);
+    const leftY   = new Float64Array(jmax);
+    const rightX  = new Float64Array(jmax);
+    const rightY  = new Float64Array(jmax);
+
+    // 全形状で入口高さ1（Re = U*H_in/nu）
+    // ramp: x0からdの長さで0→1に滑らかに変化（急な段差の角を丸める）
+    const ramp = (x, x0, d) => 0.5 * (1.0 - Math.cos(Math.PI * Math.min(1, Math.max(0, (x - x0) / d))));
+    const ducts = {
+        straight: x => 1.0,
+        venturi:  x => 1.0 - 0.5 * (ramp(x, 2.0, 1.5) - ramp(x, 3.5, 2.5)),
+        step:     x => 1.0 + 1.0 * ramp(x, 2.0, 0.5),
+        chamber:  x => 1.0 + 1.5 * (ramp(x, 2.0, 1.0) - ramp(x, 5.0, 1.0))
+    };
+    const xs = streamwisePoints();
+
+    if (!shape.startsWith('bend')) {
+        // 上下対称（中心線 y = 0.5）
+        const h = ducts[shape];
+        for (let i = 0; i < imax; i++) {
+            const x = xs[i];
+            bottomX[i] = x; bottomY[i] = 0.5 - 0.5 * h(x);
+            topX[i]    = x; topY[i]    = 0.5 + 0.5 * h(x);
+        }
+    } else {
+        const L_in = 2.0, Ri = shape === 'bend_sharp' ? 0.3 : 2.0, Ro = Ri + 1.0;
+        const arc = 0.5 * (Ri + Ro) * Math.PI / 2;
+        for (let i = 0; i < imax; i++) {
+            const s = xs[i];
+            const phi = Math.min(1, Math.max(0, (s - L_in) / arc)) * Math.PI / 2;
+            const ax = Math.min(s, L_in), down = Math.max(0, s - L_in - arc);
+            bottomX[i] = ax + Ri * Math.sin(phi); bottomY[i] = -Ri + Ri * Math.cos(phi) - down;
+            topX[i]    = ax + Ro * Math.sin(phi); topY[i]    = -Ri + Ro * Math.cos(phi) - down;
+        }
+    }
+    for (let j = 0; j < jmax; j++) {
+        const t = j / (jmax - 1);
+        leftX[j]  = bottomX[0] + t * (topX[0] - bottomX[0]);
+        leftY[j]  = bottomY[0] + t * (topY[0] - bottomY[0]);
+        rightX[j] = bottomX[imax - 1] + t * (topX[imax - 1] - bottomX[imax - 1]);
+        rightY[j] = bottomY[imax - 1] + t * (topY[imax - 1] - bottomY[imax - 1]);
+    }
+
+    // --- Enforce corner consistency ----------------------------------
+    leftX[0] = bottomX[0]; leftY[0] = bottomY[0];
+    leftX[jmax - 1] = topX[0]; leftY[jmax - 1] = topY[0];
+    rightX[0] = bottomX[imax - 1]; rightY[0] = bottomY[imax - 1];
+    rightX[jmax - 1] = topX[imax - 1]; rightY[jmax - 1] = topY[imax - 1];
+
+    return { bottomX, bottomY, topX, topY, leftX, leftY, rightX, rightY };
+}
+
+// =====================================================================
+//  2. Transfinite Interpolation (TFI) with cosine wall clustering
+// =====================================================================
+function generateGridTFI() {
+    const b = defineBoundaryCurves();
+    gridX = new Float64Array(imax * jmax);
+    gridY = new Float64Array(imax * jmax);
+
+    // Precompute cosine-clustered eta
+    const etaClustered = new Float64Array(jmax);
+    for (let j = 0; j < jmax; j++) {
+        const t = j / (jmax - 1);
+        etaClustered[j] = 0.5 * (1.0 - Math.cos(Math.PI * t));
+    }
+
+    for (let i = 0; i < imax; i++) {
+        const xi = i / (imax - 1);
+        const bx = b.bottomX[i], by = b.bottomY[i];
+        const tx = b.topX[i],    ty = b.topY[i];
+
+        for (let j = 0; j < jmax; j++) {
+            const eta = etaClustered[j];
+
+            // Linearly interpolate left/right at this eta
+            const jf = eta * (jmax - 1);
+            const j0 = Math.floor(jf);
+            const j1 = Math.min(j0 + 1, jmax - 1);
+            const w = jf - j0;
+            const lx = (1.0 - w) * b.leftX[j0] + w * b.leftX[j1];
+            const ly = (1.0 - w) * b.leftY[j0] + w * b.leftY[j1];
+            const rx = (1.0 - w) * b.rightX[j0] + w * b.rightX[j1];
+            const ry = (1.0 - w) * b.rightY[j0] + w * b.rightY[j1];
+
+            // TFI
+            const x =
+                (1.0 - eta) * bx + eta * tx
+              + (1.0 - xi)  * lx + xi  * rx
+              - (1.0 - xi) * (1.0 - eta) * b.bottomX[0]
+              - (1.0 - xi) * eta         * b.topX[0]
+              - xi         * (1.0 - eta) * b.bottomX[imax - 1]
+              - xi         * eta         * b.topX[imax - 1];
+
+            const y =
+                (1.0 - eta) * by + eta * ty
+              + (1.0 - xi)  * ly + xi  * ry
+              - (1.0 - xi) * (1.0 - eta) * b.bottomY[0]
+              - (1.0 - xi) * eta         * b.topY[0]
+              - xi         * (1.0 - eta) * b.bottomY[imax - 1]
+              - xi         * eta         * b.topY[imax - 1];
+
+            gridX[getIdx(i, j)] = x;
+            gridY[getIdx(i, j)] = y;
+        }
+    }
+    computeMetrics();
+}
+
+// =====================================================================
+//  3. Metrics & face coefficients
+// =====================================================================
+function computeMetrics() {
+    const size = imax * jmax;
+    metrics = {
+        xi_x: new Float64Array(size), xi_y: new Float64Array(size),
+        eta_x: new Float64Array(size), eta_y: new Float64Array(size),
+        J: new Float64Array(size),
+        alpha: new Float64Array(size), beta: new Float64Array(size), gamma: new Float64Array(size)
+    };
+    for (let i = 0; i < imax; i++) {
+        for (let j = 0; j < jmax; j++) {
+            const idx = getIdx(i, j);
+            const ip = getIdx(Math.min(imax - 1, i + 1), j);
+            const im = getIdx(Math.max(0, i - 1), j);
+            const jp = getIdx(i, Math.min(jmax - 1, j + 1));
+            const jm = getIdx(i, Math.max(0, j - 1));
+
+            const x_xi = 0.5 * (gridX[ip] - gridX[im]);
+            const y_xi = 0.5 * (gridY[ip] - gridY[im]);
+            const x_eta = 0.5 * (gridX[jp] - gridX[jm]);
+            const y_eta = 0.5 * (gridY[jp] - gridY[jm]);
+
+            const Jac = x_xi * y_eta - x_eta * y_xi;
+            metrics.J[idx] = Jac;
+            const invJ = 1.0 / Jac;
+            metrics.xi_x[idx] =  y_eta * invJ;
+            metrics.xi_y[idx] = -x_eta * invJ;
+            metrics.eta_x[idx] = -y_xi  * invJ;
+            metrics.eta_y[idx] =  x_xi  * invJ;
+
+            metrics.alpha[idx] = x_eta * x_eta + y_eta * y_eta;
+            metrics.beta[idx]  = x_xi  * x_eta + y_xi  * y_eta;
+            metrics.gamma[idx] = x_xi  * x_xi  + y_xi  * y_xi;
+        }
+    }
+    computeFaceCoefficients();
+}
+
+function computeFaceCoefficients() {
+    const size = imax * jmax;
+    faceCoef = {
+        aE: new Float64Array(size), bE: new Float64Array(size),
+        cN: new Float64Array(size), bN: new Float64Array(size)
+    };
+    for (let i = 0; i < imax; i++) {
+        for (let j = 0; j < jmax; j++) {
+            const idx = getIdx(i, j);
+            const jp = getIdx(i, Math.min(jmax - 1, j + 1));
+            const jm = getIdx(i, Math.max(0, j - 1));
+
+            if (i < imax - 1) {
+                const ip = getIdx(i + 1, j);
+                const ipjp = getIdx(i + 1, Math.min(jmax - 1, j + 1));
+                const ipjm = getIdx(i + 1, Math.max(0, j - 1));
+                const x_xi = gridX[ip] - gridX[idx];
+                const y_xi = gridY[ip] - gridY[idx];
+                const x_eta = 0.25 * (gridX[jp] - gridX[jm] + gridX[ipjp] - gridX[ipjm]);
+                const y_eta = 0.25 * (gridY[jp] - gridY[jm] + gridY[ipjp] - gridY[ipjm]);
+                const Jf = x_xi * y_eta - x_eta * y_xi;
+                faceCoef.aE[idx] = (x_eta * x_eta + y_eta * y_eta) / Jf;
+                faceCoef.bE[idx] = (x_xi  * x_eta + y_xi  * y_eta) / Jf;
+            }
+            if (i > 0 && i < imax - 1) {
+                const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
+                const ipjp = getIdx(i + 1, Math.min(jmax - 1, j + 1));
+                const imjp = getIdx(i - 1, Math.min(jmax - 1, j + 1));
+                const x_eta = gridX[jp] - gridX[idx];
+                const y_eta = gridY[jp] - gridY[idx];
+                const x_xi = 0.25 * (gridX[ip] - gridX[im] + gridX[ipjp] - gridX[imjp]);
+                const y_xi = 0.25 * (gridY[ip] - gridY[im] + gridY[ipjp] - gridY[imjp]);
+                const Jf = x_xi * y_eta - x_eta * y_xi;
+                faceCoef.cN[idx] = (x_xi  * x_xi  + y_xi  * y_xi ) / Jf;
+                faceCoef.bN[idx] = (x_xi  * x_eta + y_xi  * y_eta) / Jf;
+            }
+        }
+    }
+}
+
+// =====================================================================
+//  4. Buffer initialisation
+// =====================================================================
+// 流入分布。格子は壁に寄せてあるので物理座標etaで評価する
+function profile(j) {
+    const eta = 0.5 * (1.0 - Math.cos(Math.PI * j / (jmax - 1)));
+    return inletSelect.value === 'parabolic' ? 6.0 * eta * (1.0 - eta) : U_inf;
+}
+
+// 断面iの幅wと流れ方向の単位ベクトル(tx, ty)
+function ductSection(i) {
+    const mid = k => {
+        const a = getIdx(k, 0), b = getIdx(k, jmax - 1);
+        return [0.5 * (gridX[a] + gridX[b]), 0.5 * (gridY[a] + gridY[b])];
+    };
+    const p = mid(Math.max(i - 1, 0)), q = mid(Math.min(i + 1, imax - 1));
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    const a = getIdx(i, 0), b = getIdx(i, jmax - 1);
+    return { w: Math.hypot(gridX[b] - gridX[a], gridY[b] - gridY[a]),
+             tx: (q[0] - p[0]) / len, ty: (q[1] - p[1]) / len };
+}
+
+// 断面iの流量（台形則）
+function sectionFlux(u, v, i) {
+    const c = ductSection(i);
+    let q = 0.0;
+    for (let j = 0; j < jmax - 1; j++) {
+        const a = getIdx(i, j), b = getIdx(i, j + 1);
+        const ds = Math.hypot(gridX[b] - gridX[a], gridY[b] - gridY[a]);
+        q += 0.5 * ((u[a] + u[b]) * c.tx + (v[a] + v[b]) * c.ty) * ds;
+    }
+    return q;
+}
+
+// 撹乱：拡大部の少し上流に横方向速度（流入速度の5%）を一度だけ与える
+function addPerturbation() {
+    const x0 = { straight: 1.5, venturi: 1.5, step: 1.5, chamber: 1.5 }[shapeSelect.value];
+    if (x0 === undefined) return;   // 曲がり管は上下対称でないので対象外
+    for (let i = 1; i < imax - 1; i++) {
+        for (let j = 1; j < jmax - 1; j++) {
+            const k = getIdx(i, j);
+            const r2 = (gridX[k] - x0) ** 2 + (gridY[k] - 0.5) ** 2;
+            vFlow[k] += 0.05 * U_inf * Math.exp(-r2 / 0.09);
+        }
+    }
+}
+
+function initCfdBuffers() {
+    const size = imax * jmax;
+    uFlow = new Float64Array(size);
+    vFlow = new Float64Array(size);
+    pFlow = new Float64Array(size);
+    uFlowTmp = new Float64Array(size);
+    vFlowTmp = new Float64Array(size);
+    rhsU = new Float64Array(size);
+    rhsV = new Float64Array(size);
+    JU = new Float64Array(size);
+    JV = new Float64Array(size);
+    src = new Float64Array(size);
+
+    // 初期値は各断面の流量が入口と一致するように与える
+    const inletW = ductSection(0).w;
+    for (let i = 0; i < imax; i++) {
+        const c = ductSection(i);
+        for (let j = 0; j < jmax; j++) {
+            const idx = getIdx(i, j);
+            const q = (j === 0 || j === jmax - 1) ? 0.0 : profile(j) * inletW / c.w;
+            uFlow[idx] = q * c.tx;
+            vFlow[idx] = q * c.ty;
+            pFlow[idx] = 0.0;
+        }
+    }
+    maxCflGlobal = 0.0; maxDiffGlobal = 0.0;
+    cfdStepCount = 0; cfdTotalTime = 0.0;
+}
+
+// =====================================================================
+//  5. Stability & adaptive dt
+// =====================================================================
+function computeStabilityParameters(idx) {
+    const U = metrics.xi_x[idx] * uFlow[idx] + metrics.xi_y[idx] * vFlow[idx];
+    const V = metrics.eta_x[idx] * uFlow[idx] + metrics.eta_y[idx] * vFlow[idx];
+    const cfl = (Math.abs(U) + Math.abs(V)) * dt;
+    const J2 = metrics.J[idx] ** 2;
+    const diff = ((metrics.alpha[idx] + metrics.gamma[idx]) / (J2 * Re)) * dt;
+    return { cfl, diff };
+}
+
+function computeAdaptiveDt() {
+    let maxConv = 0.0, maxDiff = 0.0;
+    for (let i = 1; i < imax - 1; i++) {
+        for (let j = 1; j < jmax - 1; j++) {
+            const idx = getIdx(i, j);
+            const U = metrics.xi_x[idx] * uFlow[idx] + metrics.xi_y[idx] * vFlow[idx];
+            const V = metrics.eta_x[idx] * uFlow[idx] + metrics.eta_y[idx] * vFlow[idx];
+            const conv = Math.abs(U) + Math.abs(V);
+            if (conv > maxConv) maxConv = conv;
+            const J2 = metrics.J[idx] ** 2;
+            if (J2 > 1.0e-24) {
+                const diff = (metrics.alpha[idx] + metrics.gamma[idx]) / (J2 * Re);
+                if (diff > maxDiff) maxDiff = diff;
+            }
+        }
+    }
+    let dtNew = 1.0;
+    if (maxConv > 1.0e-12) dtNew = Math.min(dtNew, targetCFL / maxConv);
+    dt = dtNew;
+}
+
+// =====================================================================
+//  6. Main solver (projection method on generalised coordinates)
+// =====================================================================
+function stepFlowSolver() {
+    const aE = faceCoef.aE, bE = faceCoef.bE;
+    const cN = faceCoef.cN, bN = faceCoef.bN;
+    const Jm = metrics.J;
+    const inletProfile = inletSelect.value;
+
+    // -- Boundary conditions -------------------------------------------
+    //for (let j = 0; j < jmax; j++) {
+    //    const t = j / (jmax - 1);
+    //    const y_loc = t - 0.5;
+    //    let u_in = U_inf;
+    //    if (inletProfile === 'parabolic') u_in = 1.5 * (1.0 - 4.0 * y_loc * y_loc);
+    //    uFlow[getIdx(0, j)] = u_in;
+    //    vFlow[getIdx(0, j)] = 0.0;
+    //}
+    //for (let i = 0; i < imax; i++) {
+    //    uFlow[getIdx(i, 0)] = 0.0; vFlow[getIdx(i, 0)] = 0.0;
+    //    uFlow[getIdx(i, jmax - 1)] = 0.0; vFlow[getIdx(i, jmax - 1)] = 0.0;
+    //}
+    //for (let j = 0; j < jmax; j++) {
+    //    uFlow[getIdx(imax - 1, j)] = uFlow[getIdx(imax - 2, j)];
+    //    vFlow[getIdx(imax - 1, j)] = vFlow[getIdx(imax - 2, j)];
+    //}
+
+    // -- Stability check & dt ------------------------------------------
+    let localMaxCfl = 0.0, localMaxDiff = 0.0;
+    for (let i = 1; i < imax - 1; i++) {
+        for (let j = 1; j < jmax - 1; j++) {
+            const idx = getIdx(i, j);
+            const stab = computeStabilityParameters(idx);
+            if (stab.cfl > localMaxCfl) localMaxCfl = stab.cfl;
+            if (stab.diff > localMaxDiff) localMaxDiff = stab.diff;
+        }
+    }
+    maxCflGlobal = localMaxCfl; maxDiffGlobal = localMaxDiff;
+    computeAdaptiveDt();
+    cfdStepCount++; cfdTotalTime += dt;
+
+    // -- Convection (explicit) ----------------------------------------
+    const alpha = 3.0;
+    for (let i = 1; i < imax - 1; i++) {
+        for (let j = 1; j < jmax - 1; j++) {
+            const idx = getIdx(i, j);
+            const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
+            const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
+            const ipp = getIdx(i + 2, j), imm = getIdx(i - 2, j);
+            const jpp = getIdx(i, j + 2), jmm = getIdx(i, j - 2);
+
+            const U = metrics.xi_x[idx] * uFlow[idx] + metrics.xi_y[idx] * vFlow[idx];
+            const V = metrics.eta_x[idx] * uFlow[idx] + metrics.eta_y[idx] * vFlow[idx];
+
+            let u_xi, v_xi, u_eta, v_eta;
+
+            if (i === 1) {
+                if (U > 0.0) {
+                    u_xi = (uFlow[ip] - uFlow[im]) * 0.5;
+                    v_xi = (vFlow[ip] - vFlow[im]) * 0.5;
+                } else {
+                    u_xi = (-2.0 * uFlow[im] - 3.0 * uFlow[idx] + 6.0 * uFlow[ip] - uFlow[ipp]) / 6.0;
+                    v_xi = (-2.0 * vFlow[im] - 3.0 * vFlow[idx] + 6.0 * vFlow[ip] - vFlow[ipp]) / 6.0;
+                }
+            } else if (i === imax - 2) {
+                if (U > 0.0) {
+                    u_xi = (2.0 * uFlow[ip] + 3.0 * uFlow[idx] - 6.0 * uFlow[im] + uFlow[imm]) / 6.0;
+                    v_xi = (2.0 * vFlow[ip] + 3.0 * vFlow[idx] - 6.0 * vFlow[im] + vFlow[imm]) / 6.0;
+                } else {
+                    u_xi = (uFlow[ip] - uFlow[im]) * 0.5;
+                    v_xi = (vFlow[ip] - vFlow[im]) * 0.5;
+                }
+            } else {
+                if (U > 0.0) {
+                    u_xi = ((alpha-1)*uFlow[ipp] + (8-4*alpha)*uFlow[ip] + 6*alpha*uFlow[idx] - (8+4*alpha)*uFlow[im] + (1+alpha)*uFlow[imm]) / 12.0;
+                    v_xi = ((alpha-1)*vFlow[ipp] + (8-4*alpha)*vFlow[ip] + 6*alpha*vFlow[idx] - (8+4*alpha)*vFlow[im] + (1+alpha)*vFlow[imm]) / 12.0;
+                } else {
+                    u_xi = (-(1+alpha)*uFlow[ipp] + (8+4*alpha)*uFlow[ip] - 6*alpha*uFlow[idx] - (8-4*alpha)*uFlow[im] + (1-alpha)*uFlow[imm]) / 12.0;
+                    v_xi = (-(1+alpha)*vFlow[ipp] + (8+4*alpha)*vFlow[ip] - 6*alpha*vFlow[idx] - (8-4*alpha)*vFlow[im] + (1-alpha)*vFlow[imm]) / 12.0;
+                }
+            }
+
+            if (j === 1) {
+                if (V > 0.0) {
+                    u_eta = (uFlow[jp] - uFlow[jm]) * 0.5;
+                    v_eta = (vFlow[jp] - vFlow[jm]) * 0.5;
+                } else {
+                    u_eta = (-2.0 * uFlow[jm] - 3.0 * uFlow[idx] + 6.0 * uFlow[jp] - uFlow[jpp]) / 6.0;
+                    v_eta = (-2.0 * vFlow[jm] - 3.0 * vFlow[idx] + 6.0 * vFlow[jp] - vFlow[jpp]) / 6.0;
+                }
+            } else if (j === jmax - 2) {
+                if (V > 0.0) {
+                    u_eta = (2.0 * uFlow[jp] + 3.0 * uFlow[idx] - 6.0 * uFlow[jm] + uFlow[jmm]) / 6.0;
+                    v_eta = (2.0 * vFlow[jp] + 3.0 * vFlow[idx] - 6.0 * vFlow[jm] + vFlow[jmm]) / 6.0;
+                } else {
+                    u_eta = (uFlow[jp] - uFlow[jm]) * 0.5;
+                    v_eta = (vFlow[jp] - vFlow[jm]) * 0.5;
+                }
+            } else {
+                if (V > 0.0) {
+                    u_eta = ((alpha - 1.0) * uFlow[jpp] + (8.0 - 4.0 * alpha) * uFlow[jp] + 6.0 * alpha * uFlow[idx] - (8.0 + 4.0 * alpha) * uFlow[jm] + (1.0 + alpha) * uFlow[jmm]) / 12.0;
+                    v_eta = ((alpha - 1.0) * vFlow[jpp] + (8.0 - 4.0 * alpha) * vFlow[jp] + 6.0 * alpha * vFlow[idx] - (8.0 + 4.0 * alpha) * vFlow[jm] + (1.0 + alpha) * vFlow[jmm]) / 12.0;
+                } else {
+                    u_eta = (-(1.0 + alpha) * uFlow[jpp] + (8.0 + 4.0 * alpha) * uFlow[jp] - 6.0 * alpha * uFlow[idx] - (8.0 - 4.0 * alpha) * uFlow[jm] + (1.0 - alpha) * uFlow[jmm]) / 12.0;
+                    v_eta = (-(1.0 + alpha) * vFlow[jpp] + (8.0 + 4.0 * alpha) * vFlow[jp] - 6.0 * alpha * vFlow[idx] - (8.0 - 4.0 * alpha) * vFlow[jm] + (1.0 - alpha) * vFlow[jmm]) / 12.0;
+                }
+            }
+
+            const ab_u = U * u_xi + V * u_eta;
+            const ab_v = U * v_xi + V * v_eta;
+            rhsU[idx] = uFlow[idx] - dt * ab_u;
+            rhsV[idx] = vFlow[idx] - dt * ab_v;
+        }
+    }
+
+    // -- Boundary conditions -------------------------------------------
+    for (let j = 0; j < jmax; j++) {
+        const c = ductSection(0), u_in = profile(j);
+        rhsU[getIdx(0, j)] = u_in * c.tx; rhsV[getIdx(0, j)] = u_in * c.ty;
+        rhsU[getIdx(imax - 1, j)] = uFlow[getIdx(imax - 2, j)];
+        rhsV[getIdx(imax - 1, j)] = vFlow[getIdx(imax - 2, j)];
+    }
+    for (let i = 0; i < imax; i++) {
+        rhsU[getIdx(i, 0)] = 0.0; rhsV[getIdx(i, 0)] = 0.0;
+        rhsU[getIdx(i, jmax - 1)] = 0.0; rhsV[getIdx(i, jmax - 1)] = 0.0;
+    }
+
+    // 出口流量を入口流量に一致させる（全体の質量保存）
+    const out = ductSection(imax - 1);
+    let open = 0.0;   // 内部点だけに1を与えたときの流量
+    for (let j = 0; j < jmax - 1; j++) {
+        const a = getIdx(imax - 1, j), b = getIdx(imax - 1, j + 1);
+        open += 0.5 * ((j > 0) + (j + 1 < jmax - 1)) * Math.hypot(gridX[b] - gridX[a], gridY[b] - gridY[a]);
+    }
+    const du = (sectionFlux(rhsU, rhsV, 0) - sectionFlux(rhsU, rhsV, imax - 1)) / open;
+    for (let j = 1; j < jmax - 1; j++) {
+        rhsU[getIdx(imax - 1, j)] += du * out.tx;
+        rhsV[getIdx(imax - 1, j)] += du * out.ty;
+    }
+    uFlowTmp.set(rhsU); vFlowTmp.set(rhsV);
+
+    // -- Viscous term (implicit SOR) -----------------------------------
+    const omega_u = 1.0;
+    for (let iter = 0; iter < 10; iter++) {
+        // 4色順（掃引順による上下の偏りを防ぐ。jmaxは奇数にする）
+        for (let color = 0; color < 4; color++)
+        for (let i = 1 + (color >> 1); i < imax - 1; i += 2) {
+            for (let j = 1 + (color & 1); j < jmax - 1; j += 2) {
+                const idx = getIdx(i, j);
+                const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
+                const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
+                const ipjp = getIdx(i + 1, j + 1), ipjm = getIdx(i + 1, j - 1);
+                const imjp = getIdx(i - 1, j + 1), imjm = getIdx(i - 1, j - 1);
+                const ae = aE[idx], aw = aE[im], cn = cN[idx], cs = cN[jm];
+                const be = bE[idx], bw = bE[im], bn = bN[idx], bs = bN[jm];
+                const k = dt / (Re * Jm[idx]);
+                const denom = 1.0 + k * (ae + aw + cn + cs);
+
+                const fu = uFlowTmp, fv = vFlowTmp;
+                const Xu = -(be * 0.25 * (fu[jp] + fu[ipjp] - fu[jm] - fu[ipjm])
+                           - bw * 0.25 * (fu[imjp] + fu[jp] - fu[imjm] - fu[jm])
+                           + bn * 0.25 * (fu[ip] + fu[ipjp] - fu[im] - fu[imjp])
+                           - bs * 0.25 * (fu[ip] + fu[ipjm] - fu[im] - fu[imjm]));
+                const Xv = -(be * 0.25 * (fv[jp] + fv[ipjp] - fv[jm] - fv[ipjm])
+                           - bw * 0.25 * (fv[imjp] + fv[jp] - fv[imjm] - fv[jm])
+                           + bn * 0.25 * (fv[ip] + fv[ipjp] - fv[im] - fv[imjp])
+                           - bs * 0.25 * (fv[ip] + fv[ipjm] - fv[im] - fv[imjm]));
+
+                const uTarget = (rhsU[idx] + k * (ae * fu[ip] + aw * fu[im] + cn * fu[jp] + cs * fu[jm] + Xu)) / denom;
+                const vTarget = (rhsV[idx] + k * (ae * fv[ip] + aw * fv[im] + cn * fv[jp] + cs * fv[jm] + Xv)) / denom;
+                uFlowTmp[idx] += omega_u * (uTarget - uFlowTmp[idx]);
+                vFlowTmp[idx] += omega_u * (vTarget - vFlowTmp[idx]);
+            }
+        }
+    }
+
+    // -- Divergence of intermediate velocity ---------------------------
+    for (let i = 0; i < imax; i++) {
+        for (let j = 0; j < jmax; j++) {
+            const idx = getIdx(i, j);
+            JU[idx] = Jm[idx] * (metrics.xi_x[idx] * uFlowTmp[idx] + metrics.xi_y[idx] * vFlowTmp[idx]);
+            JV[idx] = Jm[idx] * (metrics.eta_x[idx] * uFlowTmp[idx] + metrics.eta_y[idx] * vFlowTmp[idx]);
+        }
+    }
+    for (let i = 1; i < imax - 1; i++) {
+        for (let j = 1; j < jmax - 1; j++) {
+            const idx = getIdx(i, j);
+            const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
+            const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
+            const dJU_dxi  = (JU[ip] - JU[im]) * 0.5;
+            const dJV_deta = (JV[jp] - JV[jm]) * 0.5;
+            src[idx] = (dJU_dxi + dJV_deta) / Jm[idx] / dt;
+        }
+    }
+
+    // -- Pressure Poisson (SOR) ----------------------------------------
+    const omega_p = 1.8;
+    for (let iter = 0; iter < 30; iter++) {
+        // 4色順（掃引順による上下の偏りを防ぐ。jmaxは奇数にする）
+        for (let color = 0; color < 4; color++)
+        for (let i = 1 + (color >> 1); i < imax - 1; i += 2) {
+            for (let j = 1 + (color & 1); j < jmax - 1; j += 2) {
+                const idx = getIdx(i, j);
+                const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
+                const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
+                const ipjp = getIdx(i + 1, j + 1), ipjm = getIdx(i + 1, j - 1);
+                const imjp = getIdx(i - 1, j + 1), imjm = getIdx(i - 1, j - 1);
+                const ae = aE[idx], aw = aE[im], cn = cN[idx], cs = cN[jm];
+                const be = bE[idx], bw = bE[im], bn = bN[idx], bs = bN[jm];
+                const fp = pFlow;
+                const Xp = -(be * 0.25 * (fp[jp] + fp[ipjp] - fp[jm] - fp[ipjm])
+                           - bw * 0.25 * (fp[imjp] + fp[jp] - fp[imjm] - fp[jm])
+                           + bn * 0.25 * (fp[ip] + fp[ipjp] - fp[im] - fp[imjp])
+                           - bs * 0.25 * (fp[ip] + fp[ipjm] - fp[im] - fp[imjm]));
+                const target = (ae * fp[ip] + aw * fp[im] + cn * fp[jp] + cs * fp[jm] + Xp - Jm[idx] * src[idx])
+                             / (ae + aw + cn + cs);
+                pFlow[idx] += omega_p * (target - pFlow[idx]);
+            }
+        }
+        for (let j = 0; j < jmax; j++) pFlow[getIdx(0, j)] = pFlow[getIdx(1, j)];
+        for (let j = 0; j < jmax; j++) pFlow[getIdx(imax - 1, j)] = 0.0;
+        for (let i = 0; i < imax; i++) {
+            pFlow[getIdx(i, 0)] = pFlow[getIdx(i, 1)];
+            pFlow[getIdx(i, jmax - 1)] = pFlow[getIdx(i, jmax - 2)];
+        }
+    }
+
+    // -- Velocity correction -------------------------------------------
+    for (let i = 1; i < imax - 1; i++) {
+        for (let j = 1; j < jmax - 1; j++) {
+            const idx = getIdx(i, j);
+            const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
+            const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
+            const pc_xi  = 0.5 * (pFlow[ip] - pFlow[im]);
+            const pc_eta = 0.5 * (pFlow[jp] - pFlow[jm]);
+            uFlow[idx] = uFlowTmp[idx] - dt * (metrics.xi_x[idx] * pc_xi + metrics.eta_x[idx] * pc_eta);
+            vFlow[idx] = vFlowTmp[idx] - dt * (metrics.xi_y[idx] * pc_xi + metrics.eta_y[idx] * pc_eta);
+        }
+    }
+    // 全境界（流入・流出・壁）の値を反映
+    for (let i = 0; i < imax; i++) {
+        for (let j = 0; j < jmax; j++) {
+            if (i > 0 && i < imax - 1 && j > 0 && j < jmax - 1) continue;
+            const idx = getIdx(i, j);
+            uFlow[idx] = uFlowTmp[idx]; vFlow[idx] = vFlowTmp[idx];
+        }
+    }
+}
+
+// =====================================================================
+//  7. Rendering
+// =====================================================================
+function getDiscreteColor(value, minV, maxV, mode) {
+    let norm = (value - minV) / (maxV - minV || 1.0);
+    norm = Math.min(1.0, Math.max(0.0, norm));
+    const bands = 10000;
+    norm = Math.floor(norm * bands) / bands;
+    let r = 0, g = 0, b = 0;
+    if (mode === 'colormap_velocity') {
+        if (norm < 0.125) { r = 0; g = 0; b = 180; }
+        else if (norm < 0.250) { r = 80; g = 80; b = 255; }
+        else if (norm < 0.375) { r = 180; g = 180; b = 255; }
+        else if (norm < 0.500) { r = 240; g = 240; b = 255; }
+        else if (norm < 0.625) { r = 255; g = 240; b = 240; }
+        else if (norm < 0.750) { r = 255; g = 180; b = 180; }
+        else if (norm < 0.875) { r = 255; g = 80; b = 80; }
+        else { r = 180; g = 0; b = 0; }
+    } else if (mode === 'colormap_pressure') {
+        if (norm < 0.0909) { r = 200; g = 0; b = 200; }
+        else if (norm < 0.1818) { r = 110; g = 0; b = 220; }
+        else if (norm < 0.2727) { r = 0; g = 60; b = 240; }
+        else if (norm < 0.3636) { r = 0; g = 140; b = 255; }
+        else if (norm < 0.4545) { r = 0; g = 210; b = 255; }
+        else if (norm < 0.5455) { r = 0; g = 200; b = 150; }
+        else if (norm < 0.6364) { r = 0; g = 160; b = 70; }
+        else if (norm < 0.7273) { r = 130; g = 200; b = 60; }
+        else if (norm < 0.8182) { r = 200; g = 200; b = 30; }
+        else if (norm < 0.9091) { r = 240; g = 120; b = 20; }
+        else { r = 240; g = 10; b = 10; }
+    } else if (mode === 'colormap_vorticity') {
+        if (norm < 0.100) { r = 100; g = 0; b = 200; }
+        else if (norm < 0.250) { r = 0; g = 100; b = 255; }
+        else if (norm < 0.450) { r = 0; g = 220; b = 255; }
+        else if (norm < 0.550) { r = 127; g = 127; b = 127; }
+        else if (norm < 0.750) { r = 240; g = 230; b = 0; }
+        else if (norm < 0.900) { r = 255; g = 110; b = 0; }
+        else { r = 255; g = 0; b = 0; }
+    }
+    return `rgba(${r}, ${g}, ${b}, 0.82)`;
+}
+
+function renderGrid() {
+    const viewMode = viewModeSelect.value;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const px = (i, j) => offsetX + viewX(getIdx(i, j)) * scale;
+    const py = (i, j) => offsetY - viewY(getIdx(i, j)) * scale;
+
+    if (viewMode !== 'grid') {
+        for (let i = 0; i < imax - 1; i++) {
+            for (let j = 0; j < jmax - 1; j++) {
+                const idx00 = getIdx(i, j), idx10 = getIdx(i + 1, j);
+                const idx11 = getIdx(i + 1, j + 1), idx01 = getIdx(i, j + 1);
+                const x0 = px(i, j), y0 = py(i, j);
+                const x1 = px(i+1, j), y1 = py(i+1, j);
+                const x2 = px(i+1, j+1), y2 = py(i+1, j+1);
+                const x3 = px(i, j+1), y3 = py(i, j+1);
+
+                let color = "rgba(230,230,230,0.4)";
+                if (viewMode === 'velocity' && uFlow && vFlow) {
+                    const u = 0.25 * (uFlow[idx00] + uFlow[idx10] + uFlow[idx11] + uFlow[idx01]);
+                    const v = 0.25 * (vFlow[idx00] + vFlow[idx10] + vFlow[idx11] + vFlow[idx01]);
+                    color = getDiscreteColor(Math.hypot(u, v), 0.0, 2.0, 'colormap_velocity');
+                } else if (viewMode === 'pressure' && pFlow) {
+                    const p = 0.25 * (pFlow[idx00] + pFlow[idx10] + pFlow[idx11] + pFlow[idx01]);
+                    color = getDiscreteColor(p, -1.0, 1.75, 'colormap_pressure');
+                } else if (viewMode === 'vorticity' && uFlow && vFlow) {
+                    const vort = computeVorticity(i, j);
+                    color = getDiscreteColor(vort, -10.0, 10.0, 'colormap_vorticity');
+                }
+
+                ctx.fillStyle = color;
+                ctx.beginPath();
+                ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(x3, y3);
+                ctx.closePath(); ctx.fill();
+            }
+        }
+    }
+
+    // Grid lines
+    ctx.strokeStyle = (viewMode === 'grid') ? '#000000' : 'rgba(127, 127, 127, 0.01)';
+    ctx.lineWidth = 1.0;
+    for (let i = 0; i < imax; i++) {
+        ctx.beginPath();
+        for (let j = 0; j < jmax; j++) { if (j===0) ctx.moveTo(px(i,j), py(i,j)); else ctx.lineTo(px(i,j), py(i,j)); }
+        ctx.stroke();
+    }
+    for (let j = 0; j < jmax; j++) {
+        ctx.beginPath();
+        for (let i = 0; i < imax; i++) { if (i===0) ctx.moveTo(px(i,j), py(i,j)); else ctx.lineTo(px(i,j), py(i,j)); }
+        ctx.stroke();
+    }
+
+    // Bold walls
+    ctx.strokeStyle = '#000000'; ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    for (let i = 0; i < imax; i++) { if (i===0) ctx.moveTo(px(i,0), py(i,0)); else ctx.lineTo(px(i,0), py(i,0)); }
+    ctx.stroke();
+    ctx.beginPath();
+    for (let i = 0; i < imax; i++) { if (i===0) ctx.moveTo(px(i,jmax-1), py(i,jmax-1)); else ctx.lineTo(px(i,jmax-1), py(i,jmax-1)); }
+    ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(px(0,0), py(0,0)); ctx.lineTo(px(0,jmax-1), py(0,jmax-1)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(px(imax-1,0), py(imax-1,0)); ctx.lineTo(px(imax-1,jmax-1), py(imax-1,jmax-1)); ctx.stroke();
+
+    drawInfoPanel();
+    drawColorbarAndTicks(viewMode);
+}
+
+function drawColorbarAndTicks(viewMode) {
+            // ─── カラーバー描画（色境界＝目盛り） ────────────────────────────
+            if (viewMode !== 'grid') {
+                // モードごとの色帯定義（境界値と色）
+                const bands = viewMode === 'velocity' ? [
+                    { from: 0.000, to: 0.125, r:   0, g:   0, b: 180 },
+                    { from: 0.125, to: 0.250, r:  80, g:  80, b: 255 },
+                    { from: 0.250, to: 0.375, r: 180, g: 180, b: 255 },
+                    { from: 0.375, to: 0.500, r: 240, g: 240, b: 255 },
+                    { from: 0.500, to: 0.625, r: 255, g: 240, b: 240 },
+                    { from: 0.625, to: 0.750, r: 255, g: 180, b: 180 },
+                    { from: 0.750, to: 0.875, r: 255, g:  80, b:  80 },
+                    { from: 0.875, to: 1.000, r: 180, g:   0, b:   0 },
+                ].map(b => ({ ...b, fromV: b.from * 2.0, toV: b.to * 2.0 }))
+                : viewMode === 'pressure' ? [
+                    { from: 0.0000, to: 0.0909, r: 200, g:   0, b: 200, fromV: -1.00, toV: -0.75 },
+                    { from: 0.0909, to: 0.1818, r: 110, g:   0, b: 220, fromV: -0.75, toV: -0.50 },
+                    { from: 0.1818, to: 0.2727, r:   0, g:  60, b: 240, fromV: -0.50, toV: -0.25 },
+                    { from: 0.2727, to: 0.3636, r:   0, g: 140, b: 255, fromV: -0.25, toV:  0.00 },
+                    { from: 0.3636, to: 0.4545, r:   0, g: 210, b: 255, fromV:  0.00, toV:  0.25 },
+                    { from: 0.4545, to: 0.5455, r:   0, g: 200, b: 150, fromV:  0.25, toV:  0.50 },
+                    { from: 0.5455, to: 0.6364, r:   0, g: 160, b:  70, fromV:  0.50, toV:  0.75 },
+                    { from: 0.6364, to: 0.7273, r: 130, g: 200, b:  60, fromV:  0.75, toV:  1.00 },
+                    { from: 0.7273, to: 0.8182, r: 200, g: 200, b:  30, fromV:  1.00, toV:  1.25 },
+                    { from: 0.8182, to: 0.9091, r: 240, g: 120, b:  20, fromV:  1.25, toV:  1.50 },
+                    { from: 0.9091, to: 1.0000, r: 240, g:  10, b:  10, fromV:  1.50, toV:  1.75 },
+                ]
+                : /* vorticity */ [
+                    { from: 0.000, to: 0.100, r: 100, g:   0, b: 200 },
+                    { from: 0.100, to: 0.250, r:   0, g: 100, b: 255 },
+                    { from: 0.250, to: 0.450, r:   0, g: 220, b: 255 },
+                    { from: 0.450, to: 0.550, r: 127, g: 127, b: 127 },
+                    { from: 0.550, to: 0.750, r: 240, g: 230, b:   0 },
+                    { from: 0.750, to: 0.900, r: 255, g: 110, b:   0 },
+                    { from: 0.900, to: 1.000, r: 255, g:   0, b:   0 },
+                ].map(b => ({ ...b, fromV: -10 + b.from * 20, toV: -10 + b.to * 20 }));
+
+                const label = viewMode === 'velocity' ? '|u|' : viewMode === 'pressure' ? 'p' : 'ω';
+                const cbH = Math.floor((canvas.height - 48) / 2);
+                const cbW = 16;
+                const cbX = 38;   // 左辺目盛りラベル幅を避ける
+                const cbY = canvas.height - cbH - 28;  // 下辺目盛りラベル高さを避ける
+
+                ctx.save();
+
+                // 色帯を境界ピッタリで描画
+                bands.forEach(b => {
+                    const y0 = cbY + (1 - b.to)   * cbH;
+                    const y1 = cbY + (1 - b.from) * cbH;
+                    ctx.fillStyle = `rgb(${b.r},${b.g},${b.b})`;
+                    ctx.fillRect(cbX, y0, cbW, y1 - y0 + 0.5);
+                });
+
+                // 枠
+                ctx.strokeStyle = 'rgba(60,60,60,0.5)';
+                ctx.lineWidth = 0.8;
+                ctx.strokeRect(cbX, cbY, cbW, cbH);
+
+                // ラベル（label名）
+                ctx.font = 'bold 11px "Helvetica Neue", Arial, sans-serif';
+                ctx.fillStyle = '#333';
+                ctx.textAlign = 'center';
+                ctx.fillText(label, cbX + cbW / 2, cbY - 7);
+
+                // 境界線＋境界値ラベル（右側に出す）
+                ctx.font = '10px "Helvetica Neue", Arial, sans-serif';
+                ctx.textAlign = 'left';
+                const drawn = new Set();
+                bands.forEach(b => {
+                    [b.from, b.to].forEach((norm, ki) => {
+                        const val = ki === 0 ? b.fromV : b.toV;
+                        const key = norm.toFixed(6);
+                        if (drawn.has(key)) return;
+                        drawn.add(key);
+                        const py = cbY + (1 - norm) * cbH;
+                        // 境界線
+                        ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+                        ctx.lineWidth = 0.8;
+                        ctx.beginPath(); ctx.moveTo(cbX, py); ctx.lineTo(cbX + cbW, py); ctx.stroke();
+                        // 右にティック＋ラベル
+                        ctx.strokeStyle = 'rgba(60,60,60,0.6)';
+                        ctx.lineWidth = 0.8;
+                        ctx.beginPath(); ctx.moveTo(cbX + cbW, py); ctx.lineTo(cbX + cbW + 4, py); ctx.stroke();
+                        const lbl = parseFloat(val.toPrecision(3)).toString();
+                        ctx.fillStyle = '#222';
+                        ctx.fillText(lbl, cbX + cbW + 6, py + 3.5);
+                    });
+                });
+
+                ctx.restore();
+            }
+            // ─────────────────────────────────────────────────────────────────
+
+            // ─── 枠メモリ（目盛り）描画 ───────────────────────────────────────
+            {
+                const W = canvas.width;
+                const H = canvas.height;
+                const tickLen = 6;       // 大目盛りの長さ（px）
+                const minorTickLen = 3;  // 小目盛りの長さ（px）
+                const tickColor = 'rgba(80, 80, 80, 0.85)';
+                const labelColor = '#333333';
+                const bgColor = 'rgba(245, 245, 245, 0.88)';
+
+                // 物理座標→canvas座標: px = offsetX + x*scale,  py = offsetY - y*scale
+                // → x = (px - offsetX)/scale,  y = (offsetY - py)/scale
+                // 画面に映っている物理座標の範囲
+                const xMin = -offsetX / scale;
+                const xMax = (W - offsetX) / scale;
+                const yMax =  offsetY / scale;
+                const yMin = (offsetY - H) / scale;
+
+                // 目盛り間隔を画面幅に合わせて自動選択
+                function niceStep(range, maxTicks) {
+                    if (!isFinite(range) || range <= 0) return 1;
+                    const raw = range / maxTicks;
+                    if (!isFinite(raw) || raw <= 0) return 1;
+                    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+                    const norm = raw / mag;
+                    let step;
+                    if      (norm < 1.5) step = 1.0;
+                    else if (norm < 3.5) step = 2.0;
+                    else if (norm < 7.5) step = 5.0;
+                    else                 step = 10.0;
+                    return step * mag;
+                }
+
+                const majorStep = niceStep(xMax - xMin, 8);
+                const minorDiv  = 5;  // 大目盛り1個あたり小目盛り数
+                const minorStep = majorStep / minorDiv;
+
+                ctx.save();
+                ctx.font = '10px "Helvetica Neue", Arial, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'top';
+
+                // ── 上辺・下辺（X軸） ──
+                const xStart = Math.ceil(xMin / minorStep) * minorStep;
+                let xIdx = 0;
+                for (let x = xStart; x <= xMax + minorStep * 0.5; x += minorStep, xIdx++) {
+                    const px = Math.round(offsetX + x * scale);
+                    if (px < 0 || px > W) continue;
+                    const isMajor = (Math.round(xStart / minorStep) + xIdx) % minorDiv === 0;
+                    const tLen = isMajor ? tickLen : minorTickLen;
+
+                    // 上辺
+                    ctx.strokeStyle = tickColor;
+                    ctx.lineWidth = isMajor ? 1.2 : 0.7;
+                    ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, tLen); ctx.stroke();
+                    // 下辺
+                    ctx.beginPath(); ctx.moveTo(px, H); ctx.lineTo(px, H - tLen); ctx.stroke();
+
+                    if (isMajor) {
+                        const _xs = x.toFixed(Math.max(0, -Math.floor(Math.log10(majorStep)) + 1));
+                        const label = (Math.abs(x) < majorStep * 1e-9) ? '0' : (_xs.includes('.') ? _xs.replace(/\.?0+$/, '') : _xs);
+                        // 上辺ラベル
+                        const tw = ctx.measureText(label).width;
+                        ctx.fillStyle = labelColor;
+                        ctx.fillText(label, px, tickLen + 2);
+                        // 下辺ラベル
+                        ctx.textBaseline = 'bottom';
+                        ctx.fillStyle = labelColor;
+                        ctx.fillText(label, px, H - tickLen - 2);
+                        ctx.textBaseline = 'top';
+                    }
+                }
+
+                // ── 左辺・右辺（Y軸） ──
+                const yStep = niceStep(yMax - yMin, 5);
+                const yMinorStep = yStep / minorDiv;
+                const yStart = Math.ceil(yMin / yMinorStep) * yMinorStep;
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'middle';
+                let yIdx = 0;
+                for (let y = yStart; y <= yMax + yMinorStep * 0.5; y += yMinorStep, yIdx++) {
+                    const py = Math.round(offsetY - y * scale);
+                    if (py < 0 || py > H) continue;
+                    const isMajor = (Math.round(yStart / yMinorStep) + yIdx) % minorDiv === 0;
+                    const tLen = isMajor ? tickLen : minorTickLen;
+
+                    ctx.strokeStyle = tickColor;
+                    ctx.lineWidth = isMajor ? 1.2 : 0.7;
+                    // 左辺
+                    ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(tLen, py); ctx.stroke();
+                    // 右辺
+                    ctx.beginPath(); ctx.moveTo(W, py); ctx.lineTo(W - tLen, py); ctx.stroke();
+
+                    if (isMajor) {
+                        const _ys = y.toFixed(Math.max(0, -Math.floor(Math.log10(yStep)) + 1));
+                        const label = (Math.abs(y) < yStep * 1e-9) ? '0' : (_ys.includes('.') ? _ys.replace(/\.?0+$/, '') : _ys);
+                        const tw = ctx.measureText(label).width;
+                        // 左辺ラベル
+                        ctx.fillStyle = labelColor;
+                        ctx.textAlign = 'left';
+                        ctx.fillText(label, tLen + 3, py);
+                        // 右辺ラベル
+                        ctx.textAlign = 'right';
+                        ctx.fillStyle = labelColor;
+                        ctx.fillText(label, W - tLen - 3, py);
+                        ctx.textAlign = 'left';
+                    }
+                }
+                ctx.restore();
+            }
+            // ─────────────────────────────────────────────────────────────────
+}
+
+function computeVorticity(i, j) {
+    const idx00 = getIdx(i, j), idx10 = getIdx(i + 1, j);
+    const idx11 = getIdx(i + 1, j + 1), idx01 = getIdx(i, j + 1);
+    const x_xi  = 0.5 * ((gridX[idx10] - gridX[idx00]) + (gridX[idx11] - gridX[idx01]));
+    const y_xi  = 0.5 * ((gridY[idx10] - gridY[idx00]) + (gridY[idx11] - gridY[idx01]));
+    const x_eta = 0.5 * ((gridX[idx01] - gridX[idx00]) + (gridX[idx11] - gridX[idx10]));
+    const y_eta = 0.5 * ((gridY[idx01] - gridY[idx00]) + (gridY[idx11] - gridY[idx10]));
+    const J = x_xi * y_eta - x_eta * y_xi;
+    if (Math.abs(J) < 1e-12) return 0.0;
+    const u_xi  = 0.5 * ((uFlow[idx10] - uFlow[idx00]) + (uFlow[idx11] - uFlow[idx01]));
+    const u_eta = 0.5 * ((uFlow[idx01] - uFlow[idx00]) + (uFlow[idx11] - uFlow[idx10]));
+    const v_xi  = 0.5 * ((vFlow[idx10] - vFlow[idx00]) + (vFlow[idx11] - vFlow[idx01]));
+    const v_eta = 0.5 * ((vFlow[idx01] - vFlow[idx00]) + (vFlow[idx11] - vFlow[idx10]));
+    const dv_dx = (y_eta * v_xi - y_xi * v_eta) / J;
+    const du_dy = (x_xi * u_eta - x_eta * u_xi) / J;
+    return dv_dx - du_dy;
+}
+
+// 平面ポアズイユ流との比較（H = U = 1）
+//   u(y) = 6y(1-y),  dp/dx = -12/Re
+function poiseuilleError() {
+    const at = x => { let i = 0; while (i < imax - 1 && gridX[getIdx(i, 0)] < x) i++; return i; };
+    const i = at(7.5);
+    let e2 = 0.0, r2 = 0.0;
+    for (let j = 0; j < jmax - 1; j++) {
+        const a = getIdx(i, j), b = getIdx(i, j + 1);
+        const dy = gridY[b] - gridY[a];
+        const ya = gridY[a], yb = gridY[b];
+        const ea = uFlow[a] - 6 * ya * (1 - ya), eb = uFlow[b] - 6 * yb * (1 - yb);
+        e2 += 0.5 * (ea * ea + eb * eb) * dy;
+        r2 += 0.5 * ((6 * ya * (1 - ya)) ** 2 + (6 * yb * (1 - yb)) ** 2) * dy;
+    }
+    const i1 = at(5.0), i2 = at(9.0), jc = (jmax - 1) >> 1;
+    const k1 = getIdx(i1, jc), k2 = getIdx(i2, jc);
+    const dpdx = (pFlow[k2] - pFlow[k1]) / (gridX[k2] - gridX[k1]);
+    return { u: Math.sqrt(e2 / r2), dpdx: dpdx / (-12.0 / Re) - 1.0 };
+}
+
+function drawInfoPanel() {
+    const isStraight = shapeSelect.value === 'straight';
+    const panelW = 245, panelH = isStraight ? 147 : 125;
+    const px = 15, py = 15;
+    ctx.fillStyle = 'rgba(0,0,0,0.82)';
+    ctx.fillRect(px, py, panelW, panelH);
+    ctx.strokeStyle = 'rgba(255,255,255,0.2)'; ctx.lineWidth = 1;
+    ctx.strokeRect(px, py, panelW, panelH);
+
+    ctx.font = "bold 13px 'Courier New', monospace";
+    ctx.fillStyle = "#fff"; ctx.textAlign = "left";
+    const shapeNames = { straight:'Straight', venturi:'Venturi', step:'Sudden exp.', chamber:'Chamber', bend_90:'Gentle bend', bend_sharp:'Sharp bend' };
+    const x1 = px + 10, x2 = px + 120;
+    const inletName = inletSelect.value === 'parabolic' ? 'Parabolic' : 'Uniform';
+    ctx.fillText(`${shapeNames[shapeSelect.value]}`, x1, py + 20);
+    ctx.fillText(`Grid: ${imax}*${jmax}`, x2, py + 20);
+    ctx.fillText(`In: ${inletName}`, x1, py + 42);
+    ctx.fillText(`Re: ${Re}`, x2, py + 42);
+    ctx.fillStyle = (maxCflGlobal > 1.0) ? "#ff4d4d" : (maxCflGlobal > 0.5) ? "#ffcc00" : "#00ff66";
+    ctx.fillText(`CFL: ${maxCflGlobal.toFixed(3)}`, x1, py + 64);
+    ctx.fillStyle = (maxDiffGlobal > 1.0) ? "#ff4d4d" : (maxDiffGlobal > 0.1) ? "#ffcc00" : "#00ff66";
+    ctx.fillText(`Diff: ${maxDiffGlobal.toFixed(3)}`, x2, py + 64);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(`t: ${cfdTotalTime.toFixed(5)}`, x1, py + 86);
+    ctx.fillText(`dt: ${dt.toExponential(2)}`, x2, py + 86);
+    ctx.fillText(`Step: ${cfdStepCount}`, x2, py + 108);
+
+    let p_in = 0.0, p_out = 0.0;
+    for (let j = 1; j < jmax - 1; j++) { p_in += pFlow[getIdx(1, j)]; p_out += pFlow[getIdx(imax - 2, j)]; }
+    p_in /= (jmax - 2); p_out /= (jmax - 2);
+    ctx.fillStyle = "#88ccff";
+    ctx.fillText(`Δp: ${(p_in - p_out).toFixed(4)}`, px + 10, py + 108);
+    if (isStraight) {
+        const err = poiseuilleError();
+        ctx.fillStyle = "#fff";
+        ctx.fillText(`u err: ${(100 * err.u).toFixed(2)}%`, px + 10, py + 130);
+        ctx.fillText(`dp/dx: ${(100 * err.dpdx).toFixed(1)}%`, px + 120, py + 130);
+    }
+}
+
+// =====================================================================
+//  8. Event loop
+// =====================================================================
+function updateParamsFromUi() {
+    let rawRe = parseFloat(reInput.value);
+    if (isNaN(rawRe)) rawRe = 500;
+    Re = Math.max(100, Math.min(5000, rawRe));
+    reInput.value = Re;
+
+    // 格子はReから自動決定（流れ方向は共通基準）
+    jmax = Math.round(10 * Math.log10(Re)) | 1;   // 奇数
+    imax = streamwisePoints().length;
+}
+
+function updateAndRender() {
+    updateParamsFromUi();
+    generateGridTFI();
+    initCfdBuffers();
+    renderGrid();
+}
+
+function cfdLoop() {
+    if (!isCfdRunning) return;
+    for (let step = 0; step < 3; step++) stepFlowSolver();
+    renderGrid();
+    requestAnimationFrame(cfdLoop);
+}
+
+toggleCfdBtn.addEventListener('click', () => {
+    isCfdRunning = !isCfdRunning;
+    if (isCfdRunning) {
+        toggleCfdBtn.innerText = "Stop"; toggleCfdBtn.style.background = "#c0392b";
+        cfdLoop();
+    } else {
+        toggleCfdBtn.innerText = "Start"; toggleCfdBtn.style.background = "#e67e22";
+    }
+});
+
+resetCfdBtn.addEventListener('click', () => { initCfdBuffers(); renderGrid(); });
+const perturbBtn = document.getElementById('perturbBtn');
+perturbBtn.addEventListener('click', () => { addPerturbation(); renderGrid(); });
+shapeSelect.addEventListener('change', () => { perturbBtn.disabled = shapeSelect.value.startsWith('bend'); });
+viewModeSelect.addEventListener('change', renderGrid);
+shapeSelect.addEventListener('change', () => { updateAndRender(); fitView(); renderGrid(); });
+inletSelect.addEventListener('change', updateAndRender);
+reInput.addEventListener('change', updateAndRender);   // 流れ場を初期化
+reInput.addEventListener('input', () => {
+    const v = parseInt(reInput.value);
+    if (isNaN(v) || v < 100 || v > 5000) return;
+    updateAndRender();
+});
+
+// CSS縮小表示でもカーソル位置がずれないよう、canvas座標に換算する
+function toCanvas(e) {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * canvas.width / r.width,
+             y: (e.clientY - r.top) * canvas.height / r.height };
+}
+canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const m = toCanvas(e);
+    const physX = (m.x - offsetX) / scale, physY = (offsetY - m.y) / scale;
+    if (e.deltaY < 0) scale = Math.min(10000, scale * 1.1);
+    else scale = Math.max(10, scale / 1.1);
+    offsetX = m.x - physX * scale; offsetY = m.y + physY * scale;
+    renderGrid();
+});
+canvas.addEventListener('mousedown', (e) => { isDragging = true; const m = toCanvas(e); startX = m.x; startY = m.y; });
+canvas.addEventListener('mousemove', (e) => {
+    if (!isDragging) return;
+    const m = toCanvas(e);
+    offsetX += m.x - startX; offsetY += m.y - startY;
+    startX = m.x; startY = m.y;
+    renderGrid();
+});
+window.addEventListener('mouseup', () => { isDragging = false; });
+
+// Initial run
+updateParamsFromUi();
+generateGridTFI();
+initCfdBuffers();
+fitView();
+renderGrid();
+</script>
+</body>
+</html>
