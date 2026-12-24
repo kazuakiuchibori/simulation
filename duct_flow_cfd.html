@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
-    <title>Web CFD - 2D Duct Flow (H-topology TFI grid)</title>
+    <title>Web CFD - Duct Flow</title>
     <style>
         body {
             font-family: 'Helvetica Neue', Arial, sans-serif;
@@ -58,22 +58,29 @@
                 <div class="input-item">
                     <label for="shapeSelect">Duct geometry:</label>
                     <select id="shapeSelect">
-                        <option value="straight">Straight channel (development)</option>
-                        <option value="venturi" selected>Venturi (Bernoulli)</option>
-                        <option value="step">Sudden expansion (separation)</option>
-                        <option value="chamber">Expansion chamber (jet)</option>
-                        <option value="bend_90">90-degree bend, gentle (weak separation)</option>
-                        <option value="bend_sharp">90-degree bend, sharp (separation)</option>
+                        <option value="straight">Straight channel</option>
+                        <option value="venturi" selected>Venturi</option>
+                        <option value="step">Sudden expansion</option>
+                        <option value="chamber">Expansion chamber</option>
+                        <option value="bend_90">90-degree bend, gentle</option>
+                        <option value="bend_sharp">90-degree bend, sharp</option>
                     </select>
                 </div>
-            </div>
-            <div class="control-group cfd-group">
                 <div class="input-item">
                     <label for="reInput">Reynolds number (100~10000):</label>
                     <input type="number" id="reInput" min="100" max="10000" step="100" value="1000">
                 </div>
+            </div>
+            <div class="control-group cfd-group">
                 <div class="input-item">
-                    <label for="inletSelect">Inlet profile:</label>
+                    <label for="wallSelect">Wall boundary condition:</label>
+                    <select id="wallSelect">
+                        <option value="noslip" selected>No-slip</option>
+                        <option value="slip">Slip</option>
+                    </select>
+                </div>
+                <div class="input-item">
+                    <label for="inletSelect">Inlet boundary condition:</label>
                     <select id="inletSelect">
                         <option value="uniform" selected>Uniform</option>
                         <option value="parabolic">Parabolic</option>
@@ -153,6 +160,7 @@ const toggleCfdBtn   = document.getElementById('toggleCfdBtn');
 const resetCfdBtn  = document.getElementById('resetCfdBtn');
 const reInput      = document.getElementById('reInput');
 const inletSelect  = document.getElementById('inletSelect');
+const wallSelect = document.getElementById('wallSelect');
 const shapeSelect  = document.getElementById('shapeSelect');
 const particleCheck = document.getElementById('particleCheck');
 const vectorCheck   = document.getElementById('vectorCheck');
@@ -442,12 +450,13 @@ function initCfdBuffers() {
         const c = ductSection(i);
         for (let j = 0; j < jmax; j++) {
             const idx = getIdx(i, j);
-            const q = (j === 0 || j === jmax - 1) ? 0.0 : profile(j) * inletW / c.w;
+            const q = (!isSlip() && (j === 0 || j === jmax - 1)) ? 0.0 : profile(j) * inletW / c.w;
             uFlow[idx] = q * c.tx;
             vFlow[idx] = q * c.ty;
             pFlow[idx] = 0.0;
         }
     }
+    if (isSlip()) applySlipWall(uFlow, vFlow);
     maxCflGlobal = 0.0; maxDiffGlobal = 0.0;
     cfdStepCount = 0; cfdTotalTime = 0.0;
 }
@@ -681,6 +690,34 @@ function offDiagonal(f, k, c) {
 //  壁:   法線勾配 0  (eta_x, eta_y)・grad p = g12 p_xi + g22 p_eta = 0
 //  流入: 法線勾配 0  （流入面は格子と直交）
 //  流出: p = 0
+const isSlip = () => wallSelect.value !== 'noslip';   // 壁に沿う速度がある
+
+// すべり壁（自由すべり）：法線速度0、接線速度 q はせん断応力0から解く
+//  t.(grad u + grad u^T).n = 0 ,  eta 微分は2次の片側差分
+function applySlipWall(u, v) {
+    const { xi_x, xi_y, eta_x, eta_y } = metrics;
+    for (let i = 1; i < imax - 1; i++) {
+        for (const [j, s] of [[0, 1], [jmax - 1, -1]]) {
+            const k = getIdx(i, j), k1 = k + s, k2 = k + 2 * s;
+            let tx = dXi(gridX, i, j), ty = dXi(gridY, i, j);
+            const len = Math.hypot(tx, ty); tx /= len; ty /= len;
+            const gn = Math.hypot(eta_x[k], eta_y[k]);
+            const nx = eta_x[k] / gn, ny = eta_y[k] / gn;
+            const u_xi = dXi(u, i, j), v_xi = dXi(v, i, j);
+            // F は q の1次式なので、q = 0 と 1 の値から解ける
+            const F = q => {
+                const u_eta = 0.5 * s * (-3 * q * tx + 4 * u[k1] - u[k2]);
+                const v_eta = 0.5 * s * (-3 * q * ty + 4 * v[k1] - v[k2]);
+                const ux = xi_x[k] * u_xi + eta_x[k] * u_eta, uy = xi_y[k] * u_xi + eta_y[k] * u_eta;
+                const vx = xi_x[k] * v_xi + eta_x[k] * v_eta, vy = xi_y[k] * v_xi + eta_y[k] * v_eta;
+                return 2 * tx * nx * ux + (tx * ny + ty * nx) * (uy + vx) + 2 * ty * ny * vy;
+            };
+            const F0 = F(0), q = -F0 / (F(1) - F0);
+            u[k] = q * tx; v[k] = q * ty;
+        }
+    }
+}
+
 function pressureBoundary() {
     const { xi_x, xi_y, eta_x, eta_y } = metrics, p = pFlow;
     for (let j = 1; j < jmax - 1; j++) {
@@ -692,7 +729,10 @@ function pressureBoundary() {
             const k = getIdx(i, j);
             const g12 = xi_x[k] * eta_x[k] + xi_y[k] * eta_y[k];
             const g22 = eta_x[k] ** 2 + eta_y[k] ** 2;
-            const p_eta = -(g12 / g22) * dXi(p, i, j);
+            // 法線運動量: eta・grad p = -eta・(U d/dxi)u  （すべりなし壁ではU=0）
+            const U = xi_x[k] * uFlowTmp[k] + xi_y[k] * vFlowTmp[k];
+            const conv = U * (eta_x[k] * dXi(uFlowTmp, i, j) + eta_y[k] * dXi(vFlowTmp, i, j));
+            const p_eta = -(conv + g12 * dXi(p, i, j)) / g22;
             p[k] = (4 * p[k + s] - p[k + 2 * s] - 2 * s * p_eta) / 3;
         }
     }
@@ -803,6 +843,15 @@ function stepFlowSolver() {
         rhsV[getIdx(imax - 1, j)] = vFlow[getIdx(imax - 2, j)];
     }
     for (let i = 0; i < imax; i++) {
+        if (isSlip()) {
+            if (i === 0) continue;                    // 流入の角は流入値のまま
+            if (i === imax - 1) continue;             // 流出の角は流出値のまま
+            for (const j of [0, jmax - 1]) {
+                const k = getIdx(i, j);
+                rhsU[k] = uFlow[k]; rhsV[k] = vFlow[k];
+            }
+            continue;
+        }
         rhsU[getIdx(i, 0)] = 0.0; rhsV[getIdx(i, 0)] = 0.0;
         rhsU[getIdx(i, jmax - 1)] = 0.0; rhsV[getIdx(i, jmax - 1)] = 0.0;
     }
@@ -880,6 +929,8 @@ function stepFlowSolver() {
             uFlow[idx] = uFlowTmp[idx]; vFlow[idx] = vFlowTmp[idx];
         }
     }
+    // 修正後の内部速度に合わせて壁の接線速度を更新
+    if (isSlip()) applySlipWall(uFlow, vFlow);
 }
 
 // =====================================================================
@@ -1294,6 +1345,7 @@ particleCheck.addEventListener('change', renderGrid);
 vectorCheck.addEventListener('change', renderGrid);
 shapeSelect.addEventListener('change', () => { updateAndRender(); fitView(); renderGrid(); });
 inletSelect.addEventListener('change', updateAndRender);
+wallSelect.addEventListener('change', updateAndRender);
 reInput.addEventListener('change', updateAndRender);
 reInput.addEventListener('input', () => {
     const v = parseInt(reInput.value);
