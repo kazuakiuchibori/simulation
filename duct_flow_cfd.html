@@ -69,8 +69,8 @@
             </div>
             <div class="control-group cfd-group">
                 <div class="input-item">
-                    <label for="reInput">Reynolds number (100~5000):</label>
-                    <input type="number" id="reInput" min="100" max="5000" step="100" value="1000">
+                    <label for="reInput">Reynolds number (100~10000):</label>
+                    <input type="number" id="reInput" min="100" max="10000" step="100" value="1000">
                 </div>
                 <div class="input-item">
                     <label for="inletSelect">Inlet profile:</label>
@@ -99,11 +99,11 @@
                     </select>
                 </div>
                 <div class="input-item">
-                    <label style="font-weight:normal; font-size:12px; display:inline; margin-right:10px;">
-                        <input type="checkbox" id="particleCheck" checked> Particles
-                    </label>
                     <label style="font-weight:normal; font-size:12px; display:inline;">
                         <input type="checkbox" id="vectorCheck" checked> Vectors
+                    </label>
+                    <label style="font-weight:normal; font-size:12px; display:inline; margin-right:10px;">
+                        <input type="checkbox" id="particleCheck"> Particles
                     </label>
                 </div>
             </div>
@@ -754,11 +754,11 @@ function stepFlowSolver() {
                 }
             } else {
                 if (U > 0.0) {
-                    u_xi = ((alpha-1)*uFlow[ipp] + (8-4*alpha)*uFlow[ip] + 6*alpha*uFlow[idx] - (8+4*alpha)*uFlow[im] + (1+alpha)*uFlow[imm]) / 12.0;
-                    v_xi = ((alpha-1)*vFlow[ipp] + (8-4*alpha)*vFlow[ip] + 6*alpha*vFlow[idx] - (8+4*alpha)*vFlow[im] + (1+alpha)*vFlow[imm]) / 12.0;
+                    u_xi = ((alpha - 1.0) * uFlow[ipp] + (8.0 - 4.0 * alpha) * uFlow[ip] + 6.0 * alpha * uFlow[idx] - (8.0 + 4.0 * alpha) * uFlow[im] + (1.0 + alpha) * uFlow[imm]) / 12.0;
+                    v_xi = ((alpha - 1.0) * vFlow[ipp] + (8.0 - 4.0 * alpha) * vFlow[ip] + 6.0 * alpha * vFlow[idx] - (8.0 + 4.0 * alpha) * vFlow[im] + (1.0 + alpha) * vFlow[imm]) / 12.0;
                 } else {
-                    u_xi = (-(1+alpha)*uFlow[ipp] + (8+4*alpha)*uFlow[ip] - 6*alpha*uFlow[idx] - (8-4*alpha)*uFlow[im] + (1-alpha)*uFlow[imm]) / 12.0;
-                    v_xi = (-(1+alpha)*vFlow[ipp] + (8+4*alpha)*vFlow[ip] - 6*alpha*vFlow[idx] - (8-4*alpha)*vFlow[im] + (1-alpha)*vFlow[imm]) / 12.0;
+                    u_xi = (-(1.0 + alpha) * uFlow[ipp] + (8.0 + 4.0 * alpha) * uFlow[ip] - 6.0 * alpha * uFlow[idx] - (8.0 - 4.0 * alpha) * uFlow[im] + (1.0 - alpha) * uFlow[imm]) / 12.0;
+                    v_xi = (-(1.0 + alpha) * vFlow[ipp] + (8.0 + 4.0 * alpha) * vFlow[ip] - 6.0 * alpha * vFlow[idx] - (8.0 - 4.0 * alpha) * vFlow[im] + (1.0 - alpha) * vFlow[imm]) / 12.0;
                 }
             }
 
@@ -885,6 +885,22 @@ function stepFlowSolver() {
 // =====================================================================
 //  8. Rendering
 // =====================================================================
+// 圧力の色分け：±1.5の範囲は0を中心に対称（負は寒色、正は暖色、離れるほど濃い）。
+// 0と淀み点圧0.5は色の境界。±1.5は寒暖の対称配色、1.5～5は暗赤から連続してピンクへ（高いほど明るい）、-1.5未満は黒紺。
+const P_LEVELS = [-Infinity, -1.5, -1.25, -1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1, 1.25,
+                  1.5, 2, 3, 4, 5, Infinity];
+const P_COLORS = [
+    [10, 10, 60], [20, 35, 120], [30, 65, 180], [40, 105, 225], [75, 160, 245], [130, 210, 250], [205, 240, 250],   // < -1.5 と負（寒色）
+    [255, 244, 200], [255, 215, 90], [255, 165, 30], [240, 105, 20], [210, 45, 30], [145, 10, 20],   // 0 ～ 1.5（負側と対称の暖色）
+    [170, 15, 55], [195, 30, 90], [220, 55, 130], [240, 95, 170], [250, 145, 205]    // 1.5 ～ 5, > 5（ピンク系）
+];
+function getPressureColor(p) {
+    let k = 0;
+    while (k < P_COLORS.length - 1 && p >= P_LEVELS[k + 1]) k++;
+    const [r, g, b] = P_COLORS[k];
+    return `rgba(${r}, ${g}, ${b}, 0.82)`;
+}
+
 function getDiscreteColor(value, minV, maxV, mode) {
     let norm = (value - minV) / (maxV - minV || 1.0);
     norm = Math.min(1.0, Math.max(0.0, norm));
@@ -900,18 +916,6 @@ function getDiscreteColor(value, minV, maxV, mode) {
         else if (norm < 0.750) { r = 255; g = 180; b = 180; }
         else if (norm < 0.875) { r = 255; g = 80; b = 80; }
         else { r = 180; g = 0; b = 0; }
-    } else if (mode === 'colormap_pressure') {
-        if (norm < 0.0909) { r = 200; g = 0; b = 200; }
-        else if (norm < 0.1818) { r = 110; g = 0; b = 220; }
-        else if (norm < 0.2727) { r = 0; g = 60; b = 240; }
-        else if (norm < 0.3636) { r = 0; g = 140; b = 255; }
-        else if (norm < 0.4545) { r = 0; g = 210; b = 255; }
-        else if (norm < 0.5455) { r = 0; g = 200; b = 150; }
-        else if (norm < 0.6364) { r = 0; g = 160; b = 70; }
-        else if (norm < 0.7273) { r = 130; g = 200; b = 60; }
-        else if (norm < 0.8182) { r = 200; g = 200; b = 30; }
-        else if (norm < 0.9091) { r = 240; g = 120; b = 20; }
-        else { r = 240; g = 10; b = 10; }
     } else if (mode === 'colormap_vorticity') {
         if (norm < 0.100) { r = 100; g = 0; b = 200; }
         else if (norm < 0.250) { r = 0; g = 100; b = 255; }
@@ -948,7 +952,7 @@ function renderGrid() {
                     color = getDiscreteColor(Math.hypot(u, v), 0.0, 2.0, 'colormap_velocity');
                 } else if (viewMode === 'pressure' && pFlow) {
                     const p = 0.25 * (pFlow[idx00] + pFlow[idx10] + pFlow[idx11] + pFlow[idx01]);
-                    color = getDiscreteColor(p, -1.2, 1.0, 'colormap_pressure');
+                    color = getPressureColor(p);
                 } else if (viewMode === 'vorticity' && uFlow && vFlow) {
                     const vort = computeVorticity(i, j);
                     color = getDiscreteColor(vort, -10.0, 10.0, 'colormap_vorticity');
@@ -1005,19 +1009,10 @@ function drawColorbarAndTicks(viewMode) {
             { from: 0.750, to: 0.875, r: 255, g:  80, b:  80 },
             { from: 0.875, to: 1.000, r: 180, g:   0, b:   0 },
         ].map(b => ({ ...b, fromV: b.from * 2.0, toV: b.to * 2.0 }))
-        : viewMode === 'pressure' ? [
-            { from: 0.0000, to: 0.0909, r: 200, g:   0, b: 200, fromV: -1.20, toV: -1.00 },
-            { from: 0.0909, to: 0.1818, r: 110, g:   0, b: 220, fromV: -1.00, toV: -0.80 },
-            { from: 0.1818, to: 0.2727, r:   0, g:  60, b: 240, fromV: -0.80, toV: -0.60 },
-            { from: 0.2727, to: 0.3636, r:   0, g: 140, b: 255, fromV: -0.60, toV: -0.40 },
-            { from: 0.3636, to: 0.4545, r:   0, g: 210, b: 255, fromV: -0.40, toV: -0.20 },
-            { from: 0.4545, to: 0.5455, r:   0, g: 200, b: 150, fromV: -0.20, toV:  0.00 },
-            { from: 0.5455, to: 0.6364, r:   0, g: 160, b:  70, fromV:  0.00, toV:  0.20 },
-            { from: 0.6364, to: 0.7273, r: 130, g: 200, b:  60, fromV:  0.20, toV:  0.40 },
-            { from: 0.7273, to: 0.8182, r: 200, g: 200, b:  30, fromV:  0.40, toV:  0.60 },
-            { from: 0.8182, to: 0.9091, r: 240, g: 120, b:  20, fromV:  0.60, toV:  0.80 },
-            { from: 0.9091, to: 1.0000, r: 240, g:  10, b:  10, fromV:  0.80, toV:  1.00 },
-        ]
+        : viewMode === 'pressure' ? P_COLORS.map(([r, g, b], k) => ({
+            from: k / P_COLORS.length, to: (k + 1) / P_COLORS.length, r, g, b,
+            fromV: P_LEVELS[k], toV: P_LEVELS[k + 1]
+        }))
         : /* vorticity */ [
             { from: 0.000, to: 0.100, r: 100, g:   0, b: 200 },
             { from: 0.100, to: 0.250, r:   0, g: 100, b: 255 },
@@ -1068,7 +1063,7 @@ function drawColorbarAndTicks(viewMode) {
                 ctx.strokeStyle = 'rgba(60,60,60,0.6)';
                 ctx.lineWidth = 0.8;
                 ctx.beginPath(); ctx.moveTo(cbX + cbW, py); ctx.lineTo(cbX + cbW + 4, py); ctx.stroke();
-                const lbl = parseFloat(val.toPrecision(3)).toString();
+                const lbl = Number.isFinite(val) ? parseFloat(val.toPrecision(3)).toString() : '';
                 ctx.fillStyle = '#222';
                 ctx.fillText(lbl, cbX + cbW + 6, py + 3.5);
             });
@@ -1256,8 +1251,8 @@ function drawInfoPanel() {
 // =====================================================================
 function updateParamsFromUi() {
     let rawRe = parseFloat(reInput.value);
-    if (isNaN(rawRe)) rawRe = 500;
-    Re = Math.max(100, Math.min(5000, rawRe));
+    if (isNaN(rawRe)) rawRe = 1000;
+    Re = Math.max(100, Math.min(10000, rawRe));
     reInput.value = Re;
     jmax = Math.round(10 * Math.log10(Re)) | 1;
     imax = streamwisePoints().length;
@@ -1302,7 +1297,7 @@ inletSelect.addEventListener('change', updateAndRender);
 reInput.addEventListener('change', updateAndRender);
 reInput.addEventListener('input', () => {
     const v = parseInt(reInput.value);
-    if (isNaN(v) || v < 100 || v > 5000) return;
+    if (isNaN(v) || v < 100 || v > 10000) return;
     updateAndRender();
 });
 
