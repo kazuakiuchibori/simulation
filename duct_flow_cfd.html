@@ -164,13 +164,14 @@ const U_inf = 1.0;
 
 // -- Grid & metrics ---------------------------------------------------
 let gridX = null, gridY = null;
-let metrics = null, faceCoef = null;
+let metrics = null;
+let pResidual = 0.0;
 
 // -- Flow variables ---------------------------------------------------
 let uFlow = null, vFlow = null, pFlow = null;
 let uFlowTmp = null, vFlowTmp = null;
 let rhsU = null, rhsV = null;
-let JU = null, JV = null, src = null;
+let src = null;
 
 // -- Particle system ---------------------------------------------------
 let particles = [];
@@ -286,7 +287,7 @@ function generateGridTFI() {
     const etaClustered = new Float64Array(jmax);
     for (let j = 0; j < jmax; j++) {
         const t = j / (jmax - 1);
-        etaClustered[j] = 0.5 * (1.0 - Math.cos(Math.PI * t));
+        etaClustered[j] = wallEta(t);
     }
 
     for (let i = 0; i < imax; i++) {
@@ -331,6 +332,19 @@ function generateGridTFI() {
 // =====================================================================
 //  3. Metrics & face coefficients
 // =====================================================================
+function dXi(a, i, j) {
+    const k = getIdx(i, j);
+    if (i === 0) return 0.5 * (-3 * a[k] + 4 * a[k + jmax] - a[k + 2 * jmax]);
+    if (i === imax - 1) return 0.5 * (3 * a[k] - 4 * a[k - jmax] + a[k - 2 * jmax]);
+    return 0.5 * (a[k + jmax] - a[k - jmax]);
+}
+function dEta(a, i, j) {
+    const k = getIdx(i, j);
+    if (j === 0) return 0.5 * (-3 * a[k] + 4 * a[k + 1] - a[k + 2]);
+    if (j === jmax - 1) return 0.5 * (3 * a[k] - 4 * a[k - 1] + a[k - 2]);
+    return 0.5 * (a[k + 1] - a[k - 1]);
+}
+
 function computeMetrics() {
     const size = imax * jmax;
     metrics = {
@@ -342,15 +356,10 @@ function computeMetrics() {
     for (let i = 0; i < imax; i++) {
         for (let j = 0; j < jmax; j++) {
             const idx = getIdx(i, j);
-            const ip = getIdx(Math.min(imax - 1, i + 1), j);
-            const im = getIdx(Math.max(0, i - 1), j);
-            const jp = getIdx(i, Math.min(jmax - 1, j + 1));
-            const jm = getIdx(i, Math.max(0, j - 1));
 
-            const x_xi = 0.5 * (gridX[ip] - gridX[im]);
-            const y_xi = 0.5 * (gridY[ip] - gridY[im]);
-            const x_eta = 0.5 * (gridX[jp] - gridX[jm]);
-            const y_eta = 0.5 * (gridY[jp] - gridY[jm]);
+            // 内部は中心差分、境界は2次の片側差分
+            const x_xi = dXi(gridX, i, j), y_xi = dXi(gridY, i, j);
+            const x_eta = dEta(gridX, i, j), y_eta = dEta(gridY, i, j);
 
             const Jac = x_xi * y_eta - x_eta * y_xi;
             metrics.J[idx] = Jac;
@@ -365,55 +374,20 @@ function computeMetrics() {
             metrics.gamma[idx] = x_xi  * x_xi  + y_xi  * y_xi;
         }
     }
-    computeFaceCoefficients();
-}
-
-function computeFaceCoefficients() {
-    const size = imax * jmax;
-    faceCoef = {
-        aE: new Float64Array(size), bE: new Float64Array(size),
-        cN: new Float64Array(size), bN: new Float64Array(size)
-    };
-    for (let i = 0; i < imax; i++) {
-        for (let j = 0; j < jmax; j++) {
-            const idx = getIdx(i, j);
-            const jp = getIdx(i, Math.min(jmax - 1, j + 1));
-            const jm = getIdx(i, Math.max(0, j - 1));
-
-            if (i < imax - 1) {
-                const ip = getIdx(i + 1, j);
-                const ipjp = getIdx(i + 1, Math.min(jmax - 1, j + 1));
-                const ipjm = getIdx(i + 1, Math.max(0, j - 1));
-                const x_xi = gridX[ip] - gridX[idx];
-                const y_xi = gridY[ip] - gridY[idx];
-                const x_eta = 0.25 * (gridX[jp] - gridX[jm] + gridX[ipjp] - gridX[ipjm]);
-                const y_eta = 0.25 * (gridY[jp] - gridY[jm] + gridY[ipjp] - gridY[ipjm]);
-                const Jf = x_xi * y_eta - x_eta * y_xi;
-                faceCoef.aE[idx] = (x_eta * x_eta + y_eta * y_eta) / Jf;
-                faceCoef.bE[idx] = (x_xi  * x_eta + y_xi  * y_eta) / Jf;
-            }
-            if (i > 0 && i < imax - 1) {
-                const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
-                const ipjp = getIdx(i + 1, Math.min(jmax - 1, j + 1));
-                const imjp = getIdx(i - 1, Math.min(jmax - 1, j + 1));
-                const x_eta = gridX[jp] - gridX[idx];
-                const y_eta = gridY[jp] - gridY[idx];
-                const x_xi = 0.25 * (gridX[ip] - gridX[im] + gridX[ipjp] - gridX[imjp]);
-                const y_xi = 0.25 * (gridY[ip] - gridY[im] + gridY[ipjp] - gridY[imjp]);
-                const Jf = x_xi * y_eta - x_eta * y_xi;
-                faceCoef.cN[idx] = (x_xi  * x_xi  + y_xi  * y_xi ) / Jf;
-                faceCoef.bN[idx] = (x_xi  * x_eta + y_xi  * y_eta) / Jf;
-            }
-        }
-    }
 }
 
 // =====================================================================
 //  4. Buffer initialisation
 // =====================================================================
 function profile(j) {
-    const eta = 0.5 * (1.0 - Math.cos(Math.PI * j / (jmax - 1)));
+    const eta = wallEta(j / (jmax - 1));
     return inletSelect.value === 'parabolic' ? 6.0 * eta * (1.0 - eta) : U_inf;
+}
+
+// 壁寄せ分布（tanh）。壁でも d(eta)/dt > 0 で、座標変換が退化しない
+function wallEta(t) {
+    const beta = 1.5;
+    return 0.5 * (1.0 + Math.tanh(beta * (2.0 * t - 1.0)) / Math.tanh(beta));
 }
 
 function ductSection(i) {
@@ -460,8 +434,6 @@ function initCfdBuffers() {
     vFlowTmp = new Float64Array(size);
     rhsU = new Float64Array(size);
     rhsV = new Float64Array(size);
-    JU = new Float64Array(size);
-    JV = new Float64Array(size);
     src = new Float64Array(size);
     particles = [];
 
@@ -671,9 +643,67 @@ function drawVelocityVectors() {
 // =====================================================================
 //  7. Main solver (projection method)
 // =====================================================================
+// ---- 節点値だけの2階微分（非保存形・連鎖律） --------------------------
+//  lap f = g11 f_xx + 2 g12 f_xe + g22 f_ee + P f_x + Q f_e   (x=xi, e=eta)
+function nodeCoef() {
+    if (metrics.nc) return metrics.nc;
+    const n = imax * jmax, f = () => new Float64Array(n);
+    const c = { g11: f(), g12: f(), g22: f(), P: f(), Q: f() };
+    const { xi_x, xi_y, eta_x, eta_y } = metrics;
+    for (let i = 1; i < imax - 1; i++) {
+        for (let j = 1; j < jmax - 1; j++) {
+            const k = getIdx(i, j);
+            const g11 = xi_x[k] ** 2 + xi_y[k] ** 2;
+            const g12 = xi_x[k] * eta_x[k] + xi_y[k] * eta_y[k];
+            const g22 = eta_x[k] ** 2 + eta_y[k] ** 2;
+            // 座標 x, y のラプラシアンが0になるように P, Q を決める
+            const L = a => g11 * (a[k + jmax] - 2 * a[k] + a[k - jmax])
+                         + g22 * (a[k + 1] - 2 * a[k] + a[k - 1])
+                         + 0.5 * g12 * (a[k + jmax + 1] - a[k + jmax - 1] - a[k - jmax + 1] + a[k - jmax - 1]);
+            const Lx = L(gridX), Ly = L(gridY);
+            c.g11[k] = g11; c.g12[k] = g12; c.g22[k] = g22;
+            c.P[k] = -(xi_x[k] * Lx + xi_y[k] * Ly);
+            c.Q[k] = -(eta_x[k] * Lx + eta_y[k] * Ly);
+        }
+    }
+    return (metrics.nc = c);
+}
+
+// 対角以外の項の和（対角は -2(g11+g22)）
+function offDiagonal(f, k, c) {
+    const e = k + jmax, w = k - jmax;
+    return c.g11[k] * (f[e] + f[w]) + c.g22[k] * (f[k + 1] + f[k - 1])
+         + 0.5 * c.g12[k] * (f[e + 1] - f[e - 1] - f[w + 1] + f[w - 1])
+         + 0.5 * c.P[k] * (f[e] - f[w]) + 0.5 * c.Q[k] * (f[k + 1] - f[k - 1]);
+}
+
+// 圧力の境界条件
+//  壁:   法線勾配 0  (eta_x, eta_y)・grad p = g12 p_xi + g22 p_eta = 0
+//  流入: 法線勾配 0  （流入面は格子と直交）
+//  流出: p = 0
+function pressureBoundary() {
+    const { xi_x, xi_y, eta_x, eta_y } = metrics, p = pFlow;
+    for (let j = 1; j < jmax - 1; j++) {
+        p[getIdx(0, j)] = (4 * p[getIdx(1, j)] - p[getIdx(2, j)]) / 3;
+        p[getIdx(imax - 1, j)] = 0.0;
+    }
+    for (let i = 1; i < imax - 1; i++) {
+        for (const [j, s] of [[0, 1], [jmax - 1, -1]]) {
+            const k = getIdx(i, j);
+            const g12 = xi_x[k] * eta_x[k] + xi_y[k] * eta_y[k];
+            const g22 = eta_x[k] ** 2 + eta_y[k] ** 2;
+            const p_eta = -(g12 / g22) * dXi(p, i, j);
+            p[k] = (4 * p[k + s] - p[k + 2 * s] - 2 * s * p_eta) / 3;
+        }
+    }
+    // 角（壁と流入・流出の交点）
+    for (const j of [0, jmax - 1]) {
+        p[getIdx(0, j)] = p[getIdx(1, j)];
+        p[getIdx(imax - 1, j)] = 0.0;
+    }
+}
+
 function stepFlowSolver() {
-    const aE = faceCoef.aE, bE = faceCoef.bE;
-    const cN = faceCoef.cN, bN = faceCoef.bN;
     const Jm = metrics.J;
     const inletProfile = inletSelect.value;
 
@@ -777,101 +807,56 @@ function stepFlowSolver() {
         rhsU[getIdx(i, jmax - 1)] = 0.0; rhsV[getIdx(i, jmax - 1)] = 0.0;
     }
 
-    // 出口流量を入口に一致させる
-    const out = ductSection(imax - 1);
-    let open = 0.0;
-    for (let j = 0; j < jmax - 1; j++) {
-        const a = getIdx(imax - 1, j), b = getIdx(imax - 1, j + 1);
-        open += 0.5 * ((j > 0) + (j + 1 < jmax - 1)) * Math.hypot(gridX[b] - gridX[a], gridY[b] - gridY[a]);
-    }
-    const du = (sectionFlux(rhsU, rhsV, 0) - sectionFlux(rhsU, rhsV, imax - 1)) / open;
-    for (let j = 1; j < jmax - 1; j++) {
-        rhsU[getIdx(imax - 1, j)] += du * out.tx;
-        rhsV[getIdx(imax - 1, j)] += du * out.ty;
-    }
     uFlowTmp.set(rhsU); vFlowTmp.set(rhsV);
 
     // -- Viscous term (implicit SOR) -----------------------------------
-    const omega_u = 1.0;
+    const nc = nodeCoef(), omega_u = 1.0;
     for (let iter = 0; iter < 10; iter++) {
         for (let color = 0; color < 4; color++)
         for (let i = 1 + (color >> 1); i < imax - 1; i += 2) {
             for (let j = 1 + (color & 1); j < jmax - 1; j += 2) {
                 const idx = getIdx(i, j);
-                const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
-                const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
-                const ipjp = getIdx(i + 1, j + 1), ipjm = getIdx(i + 1, j - 1);
-                const imjp = getIdx(i - 1, j + 1), imjm = getIdx(i - 1, j - 1);
-                const ae = aE[idx], aw = aE[im], cn = cN[idx], cs = cN[jm];
-                const be = bE[idx], bw = bE[im], bn = bN[idx], bs = bN[jm];
-                const k = dt / (Re * Jm[idx]);
-                const denom = 1.0 + k * (ae + aw + cn + cs);
-
-                const fu = uFlowTmp, fv = vFlowTmp;
-                const Xu = -(be * 0.25 * (fu[jp] + fu[ipjp] - fu[jm] - fu[ipjm])
-                           - bw * 0.25 * (fu[imjp] + fu[jp] - fu[imjm] - fu[jm])
-                           + bn * 0.25 * (fu[ip] + fu[ipjp] - fu[im] - fu[imjp])
-                           - bs * 0.25 * (fu[ip] + fu[ipjm] - fu[im] - fu[imjm]));
-                const Xv = -(be * 0.25 * (fv[jp] + fv[ipjp] - fv[jm] - fv[ipjm])
-                           - bw * 0.25 * (fv[imjp] + fv[jp] - fv[imjm] - fv[jm])
-                           + bn * 0.25 * (fv[ip] + fv[ipjp] - fv[im] - fv[imjp])
-                           - bs * 0.25 * (fv[ip] + fv[ipjm] - fv[im] - fv[imjm]));
-
-                const uTarget = (rhsU[idx] + k * (ae * fu[ip] + aw * fu[im] + cn * fu[jp] + cs * fu[jm] + Xu)) / denom;
-                const vTarget = (rhsV[idx] + k * (ae * fv[ip] + aw * fv[im] + cn * fv[jp] + cs * fv[jm] + Xv)) / denom;
-                uFlowTmp[idx] += omega_u * (uTarget - uFlowTmp[idx]);
-                vFlowTmp[idx] += omega_u * (vTarget - vFlowTmp[idx]);
+                const k = dt / Re;
+                const denom = 1.0 + 2.0 * k * (nc.g11[idx] + nc.g22[idx]);
+                uFlowTmp[idx] += omega_u * ((rhsU[idx] + k * offDiagonal(uFlowTmp, idx, nc)) / denom - uFlowTmp[idx]);
+                vFlowTmp[idx] += omega_u * ((rhsV[idx] + k * offDiagonal(vFlowTmp, idx, nc)) / denom - vFlowTmp[idx]);
             }
         }
     }
 
-    // -- Divergence of intermediate velocity ---------------------------
-    for (let i = 0; i < imax; i++) {
-        for (let j = 0; j < jmax; j++) {
-            const idx = getIdx(i, j);
-            JU[idx] = Jm[idx] * (metrics.xi_x[idx] * uFlowTmp[idx] + metrics.xi_y[idx] * vFlowTmp[idx]);
-            JV[idx] = Jm[idx] * (metrics.eta_x[idx] * uFlowTmp[idx] + metrics.eta_y[idx] * vFlowTmp[idx]);
-        }
-    }
+    // -- Divergence of intermediate velocity (chain rule) --------------
+    const { xi_x, xi_y, eta_x, eta_y } = metrics;
     for (let i = 1; i < imax - 1; i++) {
         for (let j = 1; j < jmax - 1; j++) {
-            const idx = getIdx(i, j);
-            const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
-            const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
-            const dJU_dxi  = (JU[ip] - JU[im]) * 0.5;
-            const dJV_deta = (JV[jp] - JV[jm]) * 0.5;
-            src[idx] = (dJU_dxi + dJV_deta) / Jm[idx] / dt;
+            const k = getIdx(i, j);
+            src[k] = (xi_x[k] * dXi(uFlowTmp, i, j) + eta_x[k] * dEta(uFlowTmp, i, j)
+                    + xi_y[k] * dXi(vFlowTmp, i, j) + eta_y[k] * dEta(vFlowTmp, i, j)) / dt;
         }
     }
 
     // -- Pressure Poisson (SOR) ----------------------------------------
-    const omega_p = 1.8;
-    for (let iter = 0; iter < 30; iter++) {
+    //  残差 |lap p - div(u*)/dt| * dt が許容値を下回るまで反復する
+    const omega_p = 1.8, tol = 1.0e-3, maxIter = 100;
+    for (let iter = 1; iter <= maxIter; iter++) {
         for (let color = 0; color < 4; color++)
         for (let i = 1 + (color >> 1); i < imax - 1; i += 2) {
             for (let j = 1 + (color & 1); j < jmax - 1; j += 2) {
-                const idx = getIdx(i, j);
-                const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
-                const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
-                const ipjp = getIdx(i + 1, j + 1), ipjm = getIdx(i + 1, j - 1);
-                const imjp = getIdx(i - 1, j + 1), imjm = getIdx(i - 1, j - 1);
-                const ae = aE[idx], aw = aE[im], cn = cN[idx], cs = cN[jm];
-                const be = bE[idx], bw = bE[im], bn = bN[idx], bs = bN[jm];
-                const fp = pFlow;
-                const Xp = -(be * 0.25 * (fp[jp] + fp[ipjp] - fp[jm] - fp[ipjm])
-                           - bw * 0.25 * (fp[imjp] + fp[jp] - fp[imjm] - fp[jm])
-                           + bn * 0.25 * (fp[ip] + fp[ipjp] - fp[im] - fp[imjp])
-                           - bs * 0.25 * (fp[ip] + fp[ipjm] - fp[im] - fp[imjm]));
-                const target = (ae * fp[ip] + aw * fp[im] + cn * fp[jp] + cs * fp[jm] + Xp - Jm[idx] * src[idx])
-                             / (ae + aw + cn + cs);
-                pFlow[idx] += omega_p * (target - pFlow[idx]);
+                const k = getIdx(i, j);
+                const target = (offDiagonal(pFlow, k, nc) - src[k]) / (2.0 * (nc.g11[k] + nc.g22[k]));
+                pFlow[k] += omega_p * (target - pFlow[k]);
             }
         }
-        for (let j = 0; j < jmax; j++) pFlow[getIdx(0, j)] = pFlow[getIdx(1, j)];
-        for (let j = 0; j < jmax; j++) pFlow[getIdx(imax - 1, j)] = 0.0;
-        for (let i = 0; i < imax; i++) {
-            pFlow[getIdx(i, 0)] = pFlow[getIdx(i, 1)];
-            pFlow[getIdx(i, jmax - 1)] = pFlow[getIdx(i, jmax - 2)];
+        pressureBoundary();
+        if (iter % 10 === 0) {
+            pResidual = 0.0;
+            for (let i = 1; i < imax - 1; i++) {
+                for (let j = 1; j < jmax - 1; j++) {
+                    const k = getIdx(i, j);
+                    const r = offDiagonal(pFlow, k, nc) - 2.0 * (nc.g11[k] + nc.g22[k]) * pFlow[k] - src[k];
+                    pResidual = Math.max(pResidual, Math.abs(r) * dt);
+                }
+            }
+            if (pResidual < tol) break;
         }
     }
 
@@ -1224,7 +1209,7 @@ function poiseuilleError() {
 
 function drawInfoPanel() {
     const isStraight = shapeSelect.value === 'straight';
-    const panelW = 245, panelH = isStraight ? 147 : 125;
+    const panelW = 245, panelH = (isStraight ? 147 : 125) + 22;
     const px = 15, py = 15;
     ctx.fillStyle = 'rgba(0,0,0,0.82)';
     ctx.fillRect(px, py, panelW, panelH);
@@ -1260,6 +1245,10 @@ function drawInfoPanel() {
         ctx.fillText(`u err: ${(100 * err.u).toFixed(2)}%`, px + 10, py + 130);
         ctx.fillText(`dp/dx: ${(100 * err.dpdx).toFixed(1)}%`, px + 120, py + 130);
     }
+    const qErr = 100 * (sectionFlux(uFlow, vFlow, imax - 2) / sectionFlux(uFlow, vFlow, 0) - 1);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(`res: ${pResidual.toExponential(1)}`, px + 10, py + panelH - 10);
+    ctx.fillText(`Qerr: ${qErr.toFixed(2)}%`, px + 120, py + panelH - 10);
 }
 
 // =====================================================================
