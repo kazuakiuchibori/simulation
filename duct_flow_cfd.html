@@ -102,6 +102,7 @@
                         <option value="grid">Computational grid</option>
                         <option value="velocity">Velocity magnitude: |u|</option>
                         <option value="pressure">Pressure: p</option>
+                        <option value="divergence">Divergence: D&middot;u</option>
                         <option value="vorticity" selected>Vorticity: ω</option>
                     </select>
                 </div>
@@ -952,6 +953,39 @@ function getPressureColor(p) {
     return `rgba(${r}, ${g}, ${b}, 0.82)`;
 }
 
+// 速度の発散（節点の中心差分、圧力方程式の右辺と同じ形）。
+// コンパクトなラプラシアンを使うため0にはならない: D u = dt (L - DG) p
+const DIV_LEVELS = [-Infinity, -0.1, -0.03, -0.01, -0.003, -0.001, 0.001, 0.003, 0.01, 0.03, 0.1, Infinity];
+const DIV_COLORS = [
+    [20, 35, 120], [30, 65, 180], [75, 160, 245], [130, 210, 250], [205, 240, 250], [245, 245, 245],
+    [255, 244, 200], [255, 215, 90], [255, 165, 30], [210, 45, 30], [145, 10, 20]
+];
+function computeDivergence() {
+    const div = new Float64Array(imax * jmax);
+    const { xi_x, xi_y, eta_x, eta_y } = metrics;
+    for (let i = 1; i < imax - 1; i++) {
+        for (let j = 1; j < jmax - 1; j++) {
+            const k = getIdx(i, j);
+            div[k] = xi_x[k] * dXi(uFlow, i, j) + eta_x[k] * dEta(uFlow, i, j)
+                   + xi_y[k] * dXi(vFlow, i, j) + eta_y[k] * dEta(vFlow, i, j);
+        }
+    }
+    // 境界節点は隣の内部節点の値で表示する
+    for (let i = 0; i < imax; i++) {
+        for (let j = 0; j < jmax; j++) {
+            const ic = Math.min(Math.max(i, 1), imax - 2), jc = Math.min(Math.max(j, 1), jmax - 2);
+            div[getIdx(i, j)] = div[getIdx(ic, jc)];
+        }
+    }
+    return div;
+}
+function getDivergenceColor(v) {
+    let k = 0;
+    while (k < DIV_COLORS.length - 1 && v >= DIV_LEVELS[k + 1]) k++;
+    const [r, g, b] = DIV_COLORS[k];
+    return `rgba(${r}, ${g}, ${b}, 0.82)`;
+}
+
 function getDiscreteColor(value, minV, maxV, mode) {
     let norm = (value - minV) / (maxV - minV || 1.0);
     norm = Math.min(1.0, Math.max(0.0, norm));
@@ -981,6 +1015,7 @@ function getDiscreteColor(value, minV, maxV, mode) {
 
 function renderGrid() {
     const viewMode = viewModeSelect.value;
+    const divField = viewMode === 'divergence' ? computeDivergence() : null;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     const px = (i, j) => offsetX + viewX(getIdx(i, j)) * scale;
@@ -1004,6 +1039,8 @@ function renderGrid() {
                 } else if (viewMode === 'pressure' && pFlow) {
                     const p = 0.25 * (pFlow[idx00] + pFlow[idx10] + pFlow[idx11] + pFlow[idx01]);
                     color = getPressureColor(p);
+                } else if (divField) {
+                    color = getDivergenceColor(0.25 * (divField[idx00] + divField[idx10] + divField[idx11] + divField[idx01]));
                 } else if (viewMode === 'vorticity' && uFlow && vFlow) {
                     const vort = computeVorticity(i, j);
                     color = getDiscreteColor(vort, -10.0, 10.0, 'colormap_vorticity');
@@ -1060,6 +1097,10 @@ function drawColorbarAndTicks(viewMode) {
             { from: 0.750, to: 0.875, r: 255, g:  80, b:  80 },
             { from: 0.875, to: 1.000, r: 180, g:   0, b:   0 },
         ].map(b => ({ ...b, fromV: b.from * 2.0, toV: b.to * 2.0 }))
+        : viewMode === 'divergence' ? DIV_COLORS.map(([r, g, b], k) => ({
+            from: k / DIV_COLORS.length, to: (k + 1) / DIV_COLORS.length, r, g, b,
+            fromV: DIV_LEVELS[k], toV: DIV_LEVELS[k + 1]
+        }))
         : viewMode === 'pressure' ? P_COLORS.map(([r, g, b], k) => ({
             from: k / P_COLORS.length, to: (k + 1) / P_COLORS.length, r, g, b,
             fromV: P_LEVELS[k], toV: P_LEVELS[k + 1]
@@ -1074,7 +1115,7 @@ function drawColorbarAndTicks(viewMode) {
             { from: 0.900, to: 1.000, r: 255, g:   0, b:   0 },
         ].map(b => ({ ...b, fromV: -10 + b.from * 20, toV: -10 + b.to * 20 }));
 
-        const label = viewMode === 'velocity' ? '|u|' : viewMode === 'pressure' ? 'p' : 'ω';
+        const label = viewMode === 'velocity' ? '|u|' : viewMode === 'pressure' ? 'p' : viewMode === 'divergence' ? 'D·u' : 'ω';
         const cbH = Math.floor((canvas.height - 48) / 2);
         const cbW = 16;
         const cbX = 38;
