@@ -174,7 +174,6 @@ const U_inf = 1.0;
 // -- Grid & metrics ---------------------------------------------------
 let gridX = null, gridY = null;
 let metrics = null;
-let pResidual = 0.0;
 
 // -- Flow variables ---------------------------------------------------
 let uFlow = null, vFlow = null, pFlow = null;
@@ -744,9 +743,79 @@ function pressureBoundary() {
     }
 }
 
+// ---- 帯行列LU：圧力の式（内部＋境界条件）を直接解く --------------------
+// 行列は格子だけで決まるので、分解は格子ごとに一度。帯幅 W = 2*jmax
+function factorPressure() {
+    const nc = nodeCoef(), { xi_x, xi_y, eta_x, eta_y } = metrics;
+    const N = imax * jmax, W = 2 * jmax, w = 2 * W + 1, A = new Float64Array(N * w);
+    const set = (k, c, v) => { A[k * w + c - k + W] += v; };
+    for (let i = 0; i < imax; i++) {
+        for (let j = 0; j < jmax; j++) {
+            const k = getIdx(i, j), wall = (j === 0 || j === jmax - 1);
+            if (i === imax - 1) { set(k, k, 1); }                       // 流出 p = 0
+            else if (i === 0) {
+                set(k, k, 1);
+                if (wall) set(k, k + jmax, -1);                          // 角
+                else { set(k, k + jmax, -4 / 3); set(k, k + 2 * jmax, 1 / 3); }
+            } else if (wall) {                                           // 壁の法線勾配
+                const s = j === 0 ? 1 : -1;
+                const g12 = xi_x[k] * eta_x[k] + xi_y[k] * eta_y[k], g22 = eta_x[k] ** 2 + eta_y[k] ** 2;
+                const c = -(2 * s / 3) * (g12 / g22) * 0.5;
+                set(k, k, 1); set(k, k + s, -4 / 3); set(k, k + 2 * s, 1 / 3);
+                set(k, k + jmax, c); set(k, k - jmax, -c);
+            } else {                                                     // 内部（9点）
+                const g11 = nc.g11[k], g22 = nc.g22[k], c = 0.5 * nc.g12[k];
+                set(k, k, -2 * (g11 + g22));
+                set(k, k + jmax, g11 + 0.5 * nc.P[k]); set(k, k - jmax, g11 - 0.5 * nc.P[k]);
+                set(k, k + 1, g22 + 0.5 * nc.Q[k]);    set(k, k - 1, g22 - 0.5 * nc.Q[k]);
+                set(k, k + jmax + 1, c);  set(k, k + jmax - 1, -c);
+                set(k, k - jmax + 1, -c); set(k, k - jmax - 1, c);
+            }
+        }
+    }
+    for (let k = 0; k < N; k++) {
+        const piv = A[k * w + W], last = Math.min(N - 1, k + W);
+        for (let m = k + 1; m <= last; m++) {
+            const base = m * w + W - m, fac = A[base + k] / piv;
+            if (fac === 0) continue;
+            A[base + k] = fac;
+            const bk = k * w + W - k;
+            for (let c = k + 1; c <= last; c++) A[base + c] -= fac * A[bk + c];
+        }
+    }
+    return { A, W, w, x: new Float64Array(N) };
+}
+
+// homogeneous: 増分phiでは壁の対流項を含めない
+function solvePressureLU(homogeneous) {
+    const lu = metrics.lu || (metrics.lu = factorPressure());
+    const { A, W, w, x } = lu, N = x.length, { xi_x, xi_y, eta_x, eta_y } = metrics;
+    x.fill(0);
+    for (let i = 1; i < imax - 1; i++) {
+        for (let j = 1; j < jmax - 1; j++) x[getIdx(i, j)] = src[getIdx(i, j)];
+        if (homogeneous) continue;
+        for (const [j, s] of [[0, 1], [jmax - 1, -1]]) {
+            const k = getIdx(i, j), U = xi_x[k] * uFlowTmp[k] + xi_y[k] * vFlowTmp[k];
+            const conv = U * (eta_x[k] * dXi(uFlowTmp, i, j) + eta_y[k] * dXi(vFlowTmp, i, j));
+            x[k] = (2 * s / 3) * conv / (eta_x[k] ** 2 + eta_y[k] ** 2);
+        }
+    }
+    for (let k = 1; k < N; k++) {
+        const base = k * w + W - k;
+        let s = x[k];
+        for (let c = Math.max(0, k - W); c < k; c++) s -= A[base + c] * x[c];
+        x[k] = s;
+    }
+    for (let k = N - 1; k >= 0; k--) {
+        const base = k * w + W - k;
+        let s = x[k];
+        for (let c = k + 1, last = Math.min(N - 1, k + W); c <= last; c++) s -= A[base + c] * x[c];
+        x[k] = s / A[base + k];
+    }
+    pFlow.set(x);
+}
+
 function stepFlowSolver() {
-    const Jm = metrics.J;
-    const inletProfile = inletSelect.value;
 
     // -- Stability check & dt ------------------------------------------
     let localMaxCfl = 0.0, localMaxDiff = 0.0;
@@ -836,6 +905,15 @@ function stepFlowSolver() {
         }
     }
 
+    // SMAC予測段階: 旧圧力の勾配を含める
+    {
+        for (let i = 1; i < imax - 1; i++) for (let j = 1; j < jmax - 1; j++) {
+            const k = getIdx(i, j), px = dXi(pFlow, i, j), pe = dEta(pFlow, i, j);
+            rhsU[k] -= dt * (metrics.xi_x[k] * px + metrics.eta_x[k] * pe);
+            rhsV[k] -= dt * (metrics.xi_y[k] * px + metrics.eta_y[k] * pe);
+        }
+    }
+
     // -- RHS boundary conditions ---------------------------------------
     for (let j = 0; j < jmax; j++) {
         const c = ductSection(0), u_in = profile(j);
@@ -885,30 +963,9 @@ function stepFlowSolver() {
     }
 
     // -- Pressure Poisson (SOR) ----------------------------------------
-    //  残差 |lap p - div(u*)/dt| * dt が許容値を下回るまで反復する
-    const omega_p = 1.8, tol = 1.0e-3, maxIter = 100;
-    for (let iter = 1; iter <= maxIter; iter++) {
-        for (let color = 0; color < 4; color++)
-        for (let i = 1 + (color >> 1); i < imax - 1; i += 2) {
-            for (let j = 1 + (color & 1); j < jmax - 1; j += 2) {
-                const k = getIdx(i, j);
-                const target = (offDiagonal(pFlow, k, nc) - src[k]) / (2.0 * (nc.g11[k] + nc.g22[k]));
-                pFlow[k] += omega_p * (target - pFlow[k]);
-            }
-        }
-        pressureBoundary();
-        if (iter % 10 === 0) {
-            pResidual = 0.0;
-            for (let i = 1; i < imax - 1; i++) {
-                for (let j = 1; j < jmax - 1; j++) {
-                    const k = getIdx(i, j);
-                    const r = offDiagonal(pFlow, k, nc) - 2.0 * (nc.g11[k] + nc.g22[k]) * pFlow[k] - src[k];
-                    pResidual = Math.max(pResidual, Math.abs(r) * dt);
-                }
-            }
-            if (pResidual < tol) break;
-        }
-    }
+    // pFlow を一時的に増分 phi として解く（帯LU）
+    const pOld = Float64Array.from(pFlow);
+    solvePressureLU(true);
 
     // -- Velocity correction -------------------------------------------
     for (let i = 1; i < imax - 1; i++) {
@@ -922,6 +979,9 @@ function stepFlowSolver() {
             vFlow[idx] = vFlowTmp[idx] - dt * (metrics.xi_y[idx] * pc_xi + metrics.eta_y[idx] * pc_eta);
         }
     }
+    // p = p_old + phi とし、境界値は p 自体の境界条件から作り直す（壁の遠心力の項を含む）
+    for (let k = 0; k < pFlow.length; k++) pFlow[k] += pOld[k];
+    pressureBoundary();
     // 全境界を反映
     for (let i = 0; i < imax; i++) {
         for (let j = 0; j < jmax; j++) {
@@ -954,7 +1014,7 @@ function getPressureColor(p) {
 }
 
 // 速度の発散（節点の中心差分、圧力方程式の右辺と同じ形）。
-// コンパクトなラプラシアンを使うため0にはならない: D u = dt (L - DG) p
+// SMACでは D u = dt (L - DG) phi。定常に近づき phi が0になると発散も0に近づく
 const DIV_LEVELS = [-Infinity, -0.1, -0.03, -0.01, -0.003, -0.001, 0.001, 0.003, 0.01, 0.03, 0.1, Infinity];
 const DIV_COLORS = [
     [20, 35, 120], [30, 65, 180], [75, 160, 245], [130, 210, 250], [205, 240, 250], [245, 245, 245],
@@ -1296,7 +1356,8 @@ function poiseuilleError() {
 
 function drawInfoPanel() {
     const isStraight = shapeSelect.value === 'straight';
-    const panelW = 245, panelH = (isStraight ? 147 : 125) + 22;
+    const exact = isStraight && wallSelect.value === 'noslip' && inletSelect.value === 'parabolic';
+    const panelW = 245, panelH = exact ? 162 : 140;
     const px = 15, py = 15;
     ctx.fillStyle = 'rgba(0,0,0,0.82)';
     ctx.fillRect(px, py, panelW, panelH);
@@ -1326,16 +1387,15 @@ function drawInfoPanel() {
     p_in /= (jmax - 2); p_out /= (jmax - 2);
     ctx.fillStyle = "#88ccff";
     ctx.fillText(`Δp: ${(p_in - p_out).toFixed(4)}`, px + 10, py + 108);
-    if (isStraight) {
+    if (exact) {
         const err = poiseuilleError();
         ctx.fillStyle = "#fff";
-        ctx.fillText(`u err: ${(100 * err.u).toFixed(2)}%`, px + 10, py + 130);
-        ctx.fillText(`dp/dx: ${(100 * err.dpdx).toFixed(1)}%`, px + 120, py + 130);
+        ctx.fillText(`u err: ${(100 * err.u).toFixed(2)}%`, px + 10, py + 152);
+        ctx.fillText(`dp/dx: ${(100 * err.dpdx).toFixed(1)}%`, px + 120, py + 152);
     }
     const qErr = 100 * (sectionFlux(uFlow, vFlow, imax - 2) / sectionFlux(uFlow, vFlow, 0) - 1);
     ctx.fillStyle = "#fff";
-    ctx.fillText(`res: ${pResidual.toExponential(1)}`, px + 10, py + panelH - 10);
-    ctx.fillText(`Qerr: ${qErr.toFixed(2)}%`, px + 120, py + panelH - 10);
+    ctx.fillText(`Qerr: ${qErr.toFixed(2)}%`, px + 10, py + 130);
 }
 
 // =====================================================================
