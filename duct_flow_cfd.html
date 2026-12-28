@@ -180,6 +180,7 @@ let metrics = null;
 let uFlow = null, vFlow = null, pFlow = null;
 let uFlowTmp = null, vFlowTmp = null;
 let rhsU = null, rhsV = null;
+let convU = null, convV = null, uN = null, vN = null;   // 対流項と、時刻nの速度
 let src = null;
 let pOld = null, divField_ = null;   // 作業配列は格子ごとに一度だけ確保
 
@@ -190,7 +191,8 @@ let particles = [];
 let isCfdRunning = false;
 let frameId = 0;
 let dt = 0.0001;
-const targetCFL = 0.5;
+const targetCFL = 0.58;    // RK2 + alpha=1 の線形安定限界は約0.87
+const ALPHA = 1.0;   // 対流の3次風上: 3 = Kawamura-Kuwahara, 1 = UTOPIA
 let cfdTotalTime = 0.0;
 let maxCflGlobal = 0.0;
 let maxDiffGlobal = 0.0;
@@ -493,6 +495,8 @@ function initCfdBuffers() {
     uFlowTmp = new Float64Array(size);
     vFlowTmp = new Float64Array(size);
     rhsU = new Float64Array(size);
+    convU = new Float64Array(size); convV = new Float64Array(size);
+    uN = new Float64Array(size); vN = new Float64Array(size);
     rhsV = new Float64Array(size);
     src = new Float64Array(size);
     pOld = new Float64Array(size);
@@ -694,7 +698,7 @@ function drawVelocityVectors() {
 }
 
 // =====================================================================
-//  7. Main solver (SMAC: 対流は陽、粘性は陰、圧力増分は帯LU)
+//  7. Main solver (RK2 + Crank-Nicolson + SMAC、圧力増分は帯LU)
 // =====================================================================
 // ---- 節点値だけの2階微分（非保存形・連鎖律） --------------------------
 //  lap f = g11 f_xx + 2 g12 f_xe + g22 f_ee + P f_x + Q f_e   (x=xi, e=eta)
@@ -852,173 +856,189 @@ function solvePressureLU() {
     pFlow.set(x);
 }
 
-function stepFlowSolver() {
+// 時間進行: RK2（中点法）。各段で SMAC（予測 → 圧力増分 → 修正）
+//   h = dt/2 (第1段), dt (第2段)
+//   u* = u_n + h [ N(u) - G p + (nu/2) lap(u* + u_n) ]
+//   lap phi = D u* / h,  u = u* - h G phi,  p = p + phi
+const VISCOUS_SWEEPS = 4;
 
+function stepFlowSolver() {
     // -- Stability check & dt ------------------------------------------
     computeAdaptiveDt();
     cfdTotalTime += dt;
+    const nc = nodeCoef();
 
-    // -- Convection (explicit) ----------------------------------------
-    const alpha = 3.0;
-    for (let i = 1; i < imax - 1; i++) {
-        for (let j = 1; j < jmax - 1; j++) {
-            const idx = getIdx(i, j);
-            const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
-            const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
-            const ipp = getIdx(i + 2, j), imm = getIdx(i - 2, j);
-            const jpp = getIdx(i, j + 2), jmm = getIdx(i, j - 2);
+    uN.set(uFlow); vN.set(vFlow);
+    // 中点法：第1段は dt/2、第2段は中点の値を使って dt 進める。各段で SMAC
+    for (let stage = 0; stage < 2; stage++) {
+        const h = stage === 0 ? 0.5 * dt : dt;
 
-            const U = metrics.xi_x[idx] * uFlow[idx] + metrics.xi_y[idx] * vFlow[idx];
-            const V = metrics.eta_x[idx] * uFlow[idx] + metrics.eta_y[idx] * vFlow[idx];
+        // -- Convection (explicit) ----------------------------------------
+        const alpha = ALPHA;
+        for (let i = 1; i < imax - 1; i++) {
+            for (let j = 1; j < jmax - 1; j++) {
+                const idx = getIdx(i, j);
+                const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
+                const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
+                const ipp = getIdx(i + 2, j), imm = getIdx(i - 2, j);
+                const jpp = getIdx(i, j + 2), jmm = getIdx(i, j - 2);
 
-            let u_xi, v_xi, u_eta, v_eta;
+                const U = metrics.xi_x[idx] * uFlow[idx] + metrics.xi_y[idx] * vFlow[idx];
+                const V = metrics.eta_x[idx] * uFlow[idx] + metrics.eta_y[idx] * vFlow[idx];
 
-            if (i === 1) {
-                if (U > 0.0) {
-                    u_xi = (uFlow[ip] - uFlow[im]) * 0.5;
-                    v_xi = (vFlow[ip] - vFlow[im]) * 0.5;
+                let u_xi, v_xi, u_eta, v_eta;
+
+                if (i === 1) {
+                    if (U > 0.0) {
+                        u_xi = (uFlow[ip] - uFlow[im]) * 0.5;
+                        v_xi = (vFlow[ip] - vFlow[im]) * 0.5;
+                    } else {
+                        u_xi = (-2.0 * uFlow[im] - 3.0 * uFlow[idx] + 6.0 * uFlow[ip] - uFlow[ipp]) / 6.0;
+                        v_xi = (-2.0 * vFlow[im] - 3.0 * vFlow[idx] + 6.0 * vFlow[ip] - vFlow[ipp]) / 6.0;
+                    }
+                } else if (i === imax - 2) {
+                    if (U > 0.0) {
+                        u_xi = (2.0 * uFlow[ip] + 3.0 * uFlow[idx] - 6.0 * uFlow[im] + uFlow[imm]) / 6.0;
+                        v_xi = (2.0 * vFlow[ip] + 3.0 * vFlow[idx] - 6.0 * vFlow[im] + vFlow[imm]) / 6.0;
+                    } else {
+                        u_xi = (uFlow[ip] - uFlow[im]) * 0.5;
+                        v_xi = (vFlow[ip] - vFlow[im]) * 0.5;
+                    }
                 } else {
-                    u_xi = (-2.0 * uFlow[im] - 3.0 * uFlow[idx] + 6.0 * uFlow[ip] - uFlow[ipp]) / 6.0;
-                    v_xi = (-2.0 * vFlow[im] - 3.0 * vFlow[idx] + 6.0 * vFlow[ip] - vFlow[ipp]) / 6.0;
+                    if (U > 0.0) {
+                        u_xi = ((alpha - 1.0) * uFlow[ipp] + (8.0 - 4.0 * alpha) * uFlow[ip] + 6.0 * alpha * uFlow[idx] - (8.0 + 4.0 * alpha) * uFlow[im] + (1.0 + alpha) * uFlow[imm]) / 12.0;
+                        v_xi = ((alpha - 1.0) * vFlow[ipp] + (8.0 - 4.0 * alpha) * vFlow[ip] + 6.0 * alpha * vFlow[idx] - (8.0 + 4.0 * alpha) * vFlow[im] + (1.0 + alpha) * vFlow[imm]) / 12.0;
+                    } else {
+                        u_xi = (-(1.0 + alpha) * uFlow[ipp] + (8.0 + 4.0 * alpha) * uFlow[ip] - 6.0 * alpha * uFlow[idx] - (8.0 - 4.0 * alpha) * uFlow[im] + (1.0 - alpha) * uFlow[imm]) / 12.0;
+                        v_xi = (-(1.0 + alpha) * vFlow[ipp] + (8.0 + 4.0 * alpha) * vFlow[ip] - 6.0 * alpha * vFlow[idx] - (8.0 - 4.0 * alpha) * vFlow[im] + (1.0 - alpha) * vFlow[imm]) / 12.0;
+                    }
                 }
-            } else if (i === imax - 2) {
-                if (U > 0.0) {
-                    u_xi = (2.0 * uFlow[ip] + 3.0 * uFlow[idx] - 6.0 * uFlow[im] + uFlow[imm]) / 6.0;
-                    v_xi = (2.0 * vFlow[ip] + 3.0 * vFlow[idx] - 6.0 * vFlow[im] + vFlow[imm]) / 6.0;
+
+                if (j === 1) {
+                    if (V > 0.0) {
+                        u_eta = (uFlow[jp] - uFlow[jm]) * 0.5;
+                        v_eta = (vFlow[jp] - vFlow[jm]) * 0.5;
+                    } else {
+                        u_eta = (-2.0 * uFlow[jm] - 3.0 * uFlow[idx] + 6.0 * uFlow[jp] - uFlow[jpp]) / 6.0;
+                        v_eta = (-2.0 * vFlow[jm] - 3.0 * vFlow[idx] + 6.0 * vFlow[jp] - vFlow[jpp]) / 6.0;
+                    }
+                } else if (j === jmax - 2) {
+                    if (V > 0.0) {
+                        u_eta = (2.0 * uFlow[jp] + 3.0 * uFlow[idx] - 6.0 * uFlow[jm] + uFlow[jmm]) / 6.0;
+                        v_eta = (2.0 * vFlow[jp] + 3.0 * vFlow[idx] - 6.0 * vFlow[jm] + vFlow[jmm]) / 6.0;
+                    } else {
+                        u_eta = (uFlow[jp] - uFlow[jm]) * 0.5;
+                        v_eta = (vFlow[jp] - vFlow[jm]) * 0.5;
+                    }
                 } else {
-                    u_xi = (uFlow[ip] - uFlow[im]) * 0.5;
-                    v_xi = (vFlow[ip] - vFlow[im]) * 0.5;
+                    if (V > 0.0) {
+                        u_eta = ((alpha - 1.0) * uFlow[jpp] + (8.0 - 4.0 * alpha) * uFlow[jp] + 6.0 * alpha * uFlow[idx] - (8.0 + 4.0 * alpha) * uFlow[jm] + (1.0 + alpha) * uFlow[jmm]) / 12.0;
+                        v_eta = ((alpha - 1.0) * vFlow[jpp] + (8.0 - 4.0 * alpha) * vFlow[jp] + 6.0 * alpha * vFlow[idx] - (8.0 + 4.0 * alpha) * vFlow[jm] + (1.0 + alpha) * vFlow[jmm]) / 12.0;
+                    } else {
+                        u_eta = (-(1.0 + alpha) * uFlow[jpp] + (8.0 + 4.0 * alpha) * uFlow[jp] - 6.0 * alpha * uFlow[idx] - (8.0 - 4.0 * alpha) * uFlow[jm] + (1.0 - alpha) * uFlow[jmm]) / 12.0;
+                        v_eta = (-(1.0 + alpha) * vFlow[jpp] + (8.0 + 4.0 * alpha) * vFlow[jp] - 6.0 * alpha * vFlow[idx] - (8.0 - 4.0 * alpha) * vFlow[jm] + (1.0 - alpha) * vFlow[jmm]) / 12.0;
+                    }
                 }
-            } else {
-                if (U > 0.0) {
-                    u_xi = ((alpha - 1.0) * uFlow[ipp] + (8.0 - 4.0 * alpha) * uFlow[ip] + 6.0 * alpha * uFlow[idx] - (8.0 + 4.0 * alpha) * uFlow[im] + (1.0 + alpha) * uFlow[imm]) / 12.0;
-                    v_xi = ((alpha - 1.0) * vFlow[ipp] + (8.0 - 4.0 * alpha) * vFlow[ip] + 6.0 * alpha * vFlow[idx] - (8.0 + 4.0 * alpha) * vFlow[im] + (1.0 + alpha) * vFlow[imm]) / 12.0;
-                } else {
-                    u_xi = (-(1.0 + alpha) * uFlow[ipp] + (8.0 + 4.0 * alpha) * uFlow[ip] - 6.0 * alpha * uFlow[idx] - (8.0 - 4.0 * alpha) * uFlow[im] + (1.0 - alpha) * uFlow[imm]) / 12.0;
-                    v_xi = (-(1.0 + alpha) * vFlow[ipp] + (8.0 + 4.0 * alpha) * vFlow[ip] - 6.0 * alpha * vFlow[idx] - (8.0 - 4.0 * alpha) * vFlow[im] + (1.0 - alpha) * vFlow[imm]) / 12.0;
-                }
+
+                const ab_u = U * u_xi + V * u_eta;
+                const ab_v = U * v_xi + V * v_eta;
+                convU[idx] = -ab_u;
+                convV[idx] = -ab_v;
             }
-
-            if (j === 1) {
-                if (V > 0.0) {
-                    u_eta = (uFlow[jp] - uFlow[jm]) * 0.5;
-                    v_eta = (vFlow[jp] - vFlow[jm]) * 0.5;
-                } else {
-                    u_eta = (-2.0 * uFlow[jm] - 3.0 * uFlow[idx] + 6.0 * uFlow[jp] - uFlow[jpp]) / 6.0;
-                    v_eta = (-2.0 * vFlow[jm] - 3.0 * vFlow[idx] + 6.0 * vFlow[jp] - vFlow[jpp]) / 6.0;
-                }
-            } else if (j === jmax - 2) {
-                if (V > 0.0) {
-                    u_eta = (2.0 * uFlow[jp] + 3.0 * uFlow[idx] - 6.0 * uFlow[jm] + uFlow[jmm]) / 6.0;
-                    v_eta = (2.0 * vFlow[jp] + 3.0 * vFlow[idx] - 6.0 * vFlow[jm] + vFlow[jmm]) / 6.0;
-                } else {
-                    u_eta = (uFlow[jp] - uFlow[jm]) * 0.5;
-                    v_eta = (vFlow[jp] - vFlow[jm]) * 0.5;
-                }
-            } else {
-                if (V > 0.0) {
-                    u_eta = ((alpha - 1.0) * uFlow[jpp] + (8.0 - 4.0 * alpha) * uFlow[jp] + 6.0 * alpha * uFlow[idx] - (8.0 + 4.0 * alpha) * uFlow[jm] + (1.0 + alpha) * uFlow[jmm]) / 12.0;
-                    v_eta = ((alpha - 1.0) * vFlow[jpp] + (8.0 - 4.0 * alpha) * vFlow[jp] + 6.0 * alpha * vFlow[idx] - (8.0 + 4.0 * alpha) * vFlow[jm] + (1.0 + alpha) * vFlow[jmm]) / 12.0;
-                } else {
-                    u_eta = (-(1.0 + alpha) * uFlow[jpp] + (8.0 + 4.0 * alpha) * uFlow[jp] - 6.0 * alpha * uFlow[idx] - (8.0 - 4.0 * alpha) * uFlow[jm] + (1.0 - alpha) * uFlow[jmm]) / 12.0;
-                    v_eta = (-(1.0 + alpha) * vFlow[jpp] + (8.0 + 4.0 * alpha) * vFlow[jp] - 6.0 * alpha * vFlow[idx] - (8.0 - 4.0 * alpha) * vFlow[jm] + (1.0 - alpha) * vFlow[jmm]) / 12.0;
-                }
-            }
-
-            const ab_u = U * u_xi + V * u_eta;
-            const ab_v = U * v_xi + V * v_eta;
-            rhsU[idx] = uFlow[idx] - dt * ab_u;
-            rhsV[idx] = vFlow[idx] - dt * ab_v;
         }
-    }
 
-    // SMAC予測段階: 旧圧力の勾配を含める
-    {
+        // -- 予測値の右辺（陽的部分）：基準は常に時刻nの速度 -----------------
+        const half = 0.5 * h / Re;
         for (let i = 1; i < imax - 1; i++) for (let j = 1; j < jmax - 1; j++) {
             const k = getIdx(i, j), px = dXi(pFlow, i, j), pe = dEta(pFlow, i, j);
-            rhsU[k] -= dt * (metrics.xi_x[k] * px + metrics.eta_x[k] * pe);
-            rhsV[k] -= dt * (metrics.xi_y[k] * px + metrics.eta_y[k] * pe);
+            const d2 = 2.0 * (nc.g11[k] + nc.g22[k]);
+            rhsU[k] = uN[k] + h * (convU[k] - metrics.xi_x[k] * px - metrics.eta_x[k] * pe)
+                    + half * (offDiagonal(uN, k, nc) - d2 * uN[k]);
+            rhsV[k] = vN[k] + h * (convV[k] - metrics.xi_y[k] * px - metrics.eta_y[k] * pe)
+                    + half * (offDiagonal(vN, k, nc) - d2 * vN[k]);
         }
-    }
 
-    // -- RHS boundary conditions ---------------------------------------
-    for (let j = 0; j < jmax; j++) {
-        const c = ductSection(0), u_in = profile(j);
-        rhsU[getIdx(0, j)] = u_in * c.tx; rhsV[getIdx(0, j)] = u_in * c.ty;
-        rhsU[getIdx(imax - 1, j)] = uFlow[getIdx(imax - 2, j)];
-        rhsV[getIdx(imax - 1, j)] = vFlow[getIdx(imax - 2, j)];
-    }
-    for (let i = 0; i < imax; i++) {
-        if (isSlip()) {
-            if (i === 0) continue;                    // 流入の角は流入値のまま
-            if (i === imax - 1) continue;             // 流出の角は流出値のまま
-            for (const j of [0, jmax - 1]) {
-                const k = getIdx(i, j);
-                rhsU[k] = uFlow[k]; rhsV[k] = vFlow[k];
-            }
-            continue;
-        }
-        rhsU[getIdx(i, 0)] = 0.0; rhsV[getIdx(i, 0)] = 0.0;
-        rhsU[getIdx(i, jmax - 1)] = 0.0; rhsV[getIdx(i, jmax - 1)] = 0.0;
-    }
-
-    uFlowTmp.set(rhsU); vFlowTmp.set(rhsV);
-
-    // -- Viscous term (implicit, 4-color Gauss-Seidel x10) -----------------------------------
-    const nc = nodeCoef(), omega_u = 1.0;
-    for (let iter = 0; iter < 10; iter++) {
-        for (let color = 0; color < 4; color++)
-        for (let i = 1 + (color >> 1); i < imax - 1; i += 2) {
-            for (let j = 1 + (color & 1); j < jmax - 1; j += 2) {
-                const idx = getIdx(i, j);
-                const k = dt / Re;
-                const denom = 1.0 + 2.0 * k * (nc.g11[idx] + nc.g22[idx]);
-                uFlowTmp[idx] += omega_u * ((rhsU[idx] + k * offDiagonal(uFlowTmp, idx, nc)) / denom - uFlowTmp[idx]);
-                vFlowTmp[idx] += omega_u * ((rhsV[idx] + k * offDiagonal(vFlowTmp, idx, nc)) / denom - vFlowTmp[idx]);
-            }
-        }
-    }
-
-    // -- Divergence of intermediate velocity (chain rule) --------------
-    const { xi_x, xi_y, eta_x, eta_y } = metrics;
-    for (let i = 1; i < imax - 1; i++) {
-        for (let j = 1; j < jmax - 1; j++) {
-            const k = getIdx(i, j);
-            src[k] = (xi_x[k] * dXi(uFlowTmp, i, j) + eta_x[k] * dEta(uFlowTmp, i, j)
-                    + xi_y[k] * dXi(vFlowTmp, i, j) + eta_y[k] * dEta(vFlowTmp, i, j)) / dt;
-        }
-    }
-
-    // -- Pressure increment (banded LU) --------------------------------
-    // pFlow を一時的に増分 phi として解く（帯LU）
-    pOld.set(pFlow);
-    solvePressureLU();
-
-    // -- Velocity correction -------------------------------------------
-    for (let i = 1; i < imax - 1; i++) {
-        for (let j = 1; j < jmax - 1; j++) {
-            const idx = getIdx(i, j);
-            const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
-            const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
-            const pc_xi  = 0.5 * (pFlow[ip] - pFlow[im]);
-            const pc_eta = 0.5 * (pFlow[jp] - pFlow[jm]);
-            uFlow[idx] = uFlowTmp[idx] - dt * (metrics.xi_x[idx] * pc_xi + metrics.eta_x[idx] * pc_eta);
-            vFlow[idx] = vFlowTmp[idx] - dt * (metrics.xi_y[idx] * pc_xi + metrics.eta_y[idx] * pc_eta);
-        }
-    }
-    // p = p_old + phi とし、境界値は p 自体の境界条件から作り直す（壁の遠心力の項を含む）
-    for (let k = 0; k < pFlow.length; k++) pFlow[k] += pOld[k];
-    pressureBoundary();
-    // 全境界を反映
-    for (let i = 0; i < imax; i++) {
+        // -- RHS boundary conditions ---------------------------------------
         for (let j = 0; j < jmax; j++) {
-            if (i > 0 && i < imax - 1 && j > 0 && j < jmax - 1) continue;
-            const idx = getIdx(i, j);
-            uFlow[idx] = uFlowTmp[idx]; vFlow[idx] = vFlowTmp[idx];
+            const c = ductSection(0), u_in = profile(j);
+            rhsU[getIdx(0, j)] = u_in * c.tx; rhsV[getIdx(0, j)] = u_in * c.ty;
+            rhsU[getIdx(imax - 1, j)] = uFlow[getIdx(imax - 2, j)];
+            rhsV[getIdx(imax - 1, j)] = vFlow[getIdx(imax - 2, j)];
         }
+        for (let i = 0; i < imax; i++) {
+            if (isSlip()) {
+                if (i === 0) continue;                    // 流入の角は流入値のまま
+                if (i === imax - 1) continue;             // 流出の角は流出値のまま
+                for (const j of [0, jmax - 1]) {
+                    const k = getIdx(i, j);
+                    rhsU[k] = uFlow[k]; rhsV[k] = vFlow[k];
+                }
+                continue;
+            }
+            rhsU[getIdx(i, 0)] = 0.0; rhsV[getIdx(i, 0)] = 0.0;
+            rhsU[getIdx(i, jmax - 1)] = 0.0; rhsV[getIdx(i, jmax - 1)] = 0.0;
+        }
+
+
+        // -- 粘性の陰的部分（4色Gauss-Seidel、初期値は現在の速度） ----------
+        uFlowTmp.set(uFlow); vFlowTmp.set(vFlow);
+        for (let i = 0; i < imax; i++) for (let j = 0; j < jmax; j++) {
+            if (i > 0 && i < imax - 1 && j > 0 && j < jmax - 1) continue;
+            const k = getIdx(i, j); uFlowTmp[k] = rhsU[k]; vFlowTmp[k] = rhsV[k];
+        }
+        for (let iter = 0; iter < VISCOUS_SWEEPS; iter++) {
+            for (let color = 0; color < 4; color++)
+            for (let i = 1 + (color >> 1); i < imax - 1; i += 2) {
+                for (let j = 1 + (color & 1); j < jmax - 1; j += 2) {
+                    const idx = getIdx(i, j);
+                    const denom = 1.0 + 2.0 * half * (nc.g11[idx] + nc.g22[idx]);
+                    uFlowTmp[idx] = (rhsU[idx] + half * offDiagonal(uFlowTmp, idx, nc)) / denom;
+                    vFlowTmp[idx] = (rhsV[idx] + half * offDiagonal(vFlowTmp, idx, nc)) / denom;
+                }
+            }
+        }
+
+        // -- Divergence of intermediate velocity (chain rule) --------------
+        const { xi_x, xi_y, eta_x, eta_y } = metrics;
+        for (let i = 1; i < imax - 1; i++) {
+            for (let j = 1; j < jmax - 1; j++) {
+                const k = getIdx(i, j);
+                src[k] = (xi_x[k] * dXi(uFlowTmp, i, j) + eta_x[k] * dEta(uFlowTmp, i, j)
+                        + xi_y[k] * dXi(vFlowTmp, i, j) + eta_y[k] * dEta(vFlowTmp, i, j)) / h;
+            }
+        }
+
+        // -- Pressure increment (banded LU) --------------------------------
+        // pFlow を一時的に増分 phi として解く（帯LU）
+        pOld.set(pFlow);
+        solvePressureLU();
+
+        // -- Velocity correction -------------------------------------------
+        for (let i = 1; i < imax - 1; i++) {
+            for (let j = 1; j < jmax - 1; j++) {
+                const idx = getIdx(i, j);
+                const ip = getIdx(i + 1, j), im = getIdx(i - 1, j);
+                const jp = getIdx(i, j + 1), jm = getIdx(i, j - 1);
+                const pc_xi  = 0.5 * (pFlow[ip] - pFlow[im]);
+                const pc_eta = 0.5 * (pFlow[jp] - pFlow[jm]);
+                uFlow[idx] = uFlowTmp[idx] - h * (metrics.xi_x[idx] * pc_xi + metrics.eta_x[idx] * pc_eta);
+                vFlow[idx] = vFlowTmp[idx] - h * (metrics.xi_y[idx] * pc_xi + metrics.eta_y[idx] * pc_eta);
+            }
+        }
+        // p = p_old + phi とし、境界値は p 自体の境界条件から作り直す（壁の遠心力の項を含む）
+        for (let k = 0; k < pFlow.length; k++) pFlow[k] += pOld[k];
+        pressureBoundary();
+        // 全境界を反映
+        for (let i = 0; i < imax; i++) {
+            for (let j = 0; j < jmax; j++) {
+                if (i > 0 && i < imax - 1 && j > 0 && j < jmax - 1) continue;
+                const idx = getIdx(i, j);
+                uFlow[idx] = uFlowTmp[idx]; vFlow[idx] = vFlowTmp[idx];
+            }
+        }
+        // 修正後の内部速度に合わせて壁の接線速度を更新
+        if (isSlip()) applySlipWall(uFlow, vFlow);
     }
-    // 修正後の内部速度に合わせて壁の接線速度を更新
-    if (isSlip()) applySlipWall(uFlow, vFlow);
 }
 
 // =====================================================================
@@ -1419,7 +1439,7 @@ function drawInfoPanel() {
     ctx.fillText(`Grid: ${imax}*${jmax}`, x2, py + 20);
     ctx.fillText(`In: ${inletName}`, x1, py + 42);
     ctx.fillText(`Re: ${Re}`, x2, py + 42);
-    ctx.fillStyle = (maxCflGlobal > 1.0) ? "#ff4d4d" : (maxCflGlobal > 0.5) ? "#ffcc00" : "#00ff66";
+    ctx.fillStyle = (maxCflGlobal > 0.87) ? "#ff4d4d" : (maxCflGlobal > 0.51) ? "#ffcc00" : "#00ff66";
     ctx.fillText(`CFL: ${maxCflGlobal.toFixed(3)}`, x1, py + 64);
     ctx.fillStyle = (maxDiffGlobal > 1.0) ? "#ff4d4d" : (maxDiffGlobal > 0.1) ? "#ffcc00" : "#00ff66";
     ctx.fillText(`Diff: ${maxDiffGlobal.toFixed(3)}`, x2, py + 64);
