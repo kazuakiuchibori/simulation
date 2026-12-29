@@ -93,7 +93,7 @@
                     <div class="btn-container">
                         <button id="toggleCfdBtn" class="btn-cfd">Start</button>
                         <button id="resetCfdBtn" style="background:#7f8c8d; color:white; border:none;">Refresh</button>
-                        <button id="perturbBtn" title="対称性を崩す撹乱を一度だけ与える">Perturb</button>
+                        <button id="perturbBtn" title="Add a one-time disturbance that breaks the symmetry">Perturb</button>
                     </div>
                 </div>
                 <div class="input-item">
@@ -153,6 +153,16 @@
 <script>
 // =====================================================================
 //  Duct-Flow CFD  --  H-topology body-fitted grid via TFI
+//
+//  目的: 流れと数値解法を理解するためのリアルタイム・シミュレーター
+//  方針: 頂点定義（レギュラー格子）の素直な差分法。解法の中で補間や体積平均による
+//        振動抑制はしない（色の表示だけはセル4頂点の平均）
+//  空間: 中心差分と非保存形（連鎖律）の拡散・圧力項。対流は3次風上 (alpha = 1)
+//  時間: RK2（中点法）の各段で SMAC。粘性は Crank-Nicolson、圧力増分は帯LU
+//  格子: 入口高さ1。流れ方向の点配置は全形状で共通、壁へは tanh で寄せる
+//  単位: rho = U = H = 1、nu = 1/Re
+//  残る近似: 圧力の境界条件は1次（流入は勾配0）、流出は p = 0 と速度の外挿、
+//        コンパクトなラプラシアンのため発散は完全には0にならない
 // =====================================================================
 const canvas = document.getElementById('gridCanvas');
 const ctx = canvas.getContext('2d');
@@ -1061,7 +1071,7 @@ function getPressureColor(p) {
 }
 
 // 速度の発散（節点の中心差分、圧力方程式の右辺と同じ形）。
-// SMACでは D u = dt (L - DG) phi。定常に近づき phi が0になると発散も0に近づく
+// SMACの各段で D u = h (L - DG) phi。定常に近づき phi が0になると発散も0に近づく
 const DIV_LEVELS = [-Infinity, -0.1, -0.03, -0.01, -0.003, -0.001, 0.001, 0.003, 0.01, 0.03, 0.1, Infinity];
 const DIV_COLORS = [
     [20, 35, 120], [30, 65, 180], [75, 160, 245], [130, 210, 250], [205, 240, 250], [245, 245, 245],
@@ -1439,7 +1449,7 @@ function drawInfoPanel() {
     ctx.fillText(`Grid: ${imax}*${jmax}`, x2, py + 20);
     ctx.fillText(`In: ${inletName}`, x1, py + 42);
     ctx.fillText(`Re: ${Re}`, x2, py + 42);
-    ctx.fillStyle = (maxCflGlobal > 0.87) ? "#ff4d4d" : (maxCflGlobal > 0.51) ? "#ffcc00" : "#00ff66";
+    ctx.fillStyle = (maxCflGlobal > 0.87) ? "#ff4d4d" : (maxCflGlobal > 0.6) ? "#ffcc00" : "#00ff66";
     ctx.fillText(`CFL: ${maxCflGlobal.toFixed(3)}`, x1, py + 64);
     ctx.fillStyle = (maxDiffGlobal > 1.0) ? "#ff4d4d" : (maxDiffGlobal > 0.1) ? "#ffcc00" : "#00ff66";
     ctx.fillText(`Diff: ${maxDiffGlobal.toFixed(3)}`, x2, py + 64);
