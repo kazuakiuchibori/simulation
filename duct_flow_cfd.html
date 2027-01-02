@@ -158,7 +158,8 @@
 //  目的: 流れと数値解法を理解するためのリアルタイム・シミュレーター
 //  方針: 頂点定義（レギュラー格子）の素直な差分法。解法の中で補間や体積平均による
 //        振動抑制はしない（色の表示だけはセル4頂点の平均）
-//  空間: 中心差分と非保存形（連鎖律）の拡散・圧力項。対流は3次風上 (alpha = 1)
+//  空間: 中心差分。拡散と圧力勾配は非保存形（連鎖律）、連続の式の発散は保存形。
+//        対流は移流形の3次風上 (alpha = 1)
 //  時間: RK2（中点法）の各段で SMAC。粘性は Crank-Nicolson、圧力増分は帯LU
 //  格子: 入口高さ1。流れ方向の点配置は全形状で共通、壁へは tanh で寄せる
 //  単位: rho = U = H = 1、nu = 1/Re
@@ -251,7 +252,7 @@ function drawProbe() {
         `u ${fmt(uFlow[k])}`, `v ${fmt(vFlow[k])}`,
         `p ${fmt(pFlow[k])}`, `pt${fmt(totalPressure(k))}`,
         `ω ${fmt(vx - uy)}`,
-        `div ${interior ? (ux + vy).toExponential(1) : '-'}`
+        `div ${interior ? divergenceAt(uFlow, vFlow, k).toExponential(1) : '-'}`
     ];
     const sx = offsetX + viewX(k) * scale, sy = offsetY - viewY(k) * scale;
     ctx.save();
@@ -1035,8 +1036,7 @@ function stepFlowSolver() {
         for (let i = 1; i < imax - 1; i++) {
             for (let j = 1; j < jmax - 1; j++) {
                 const k = getIdx(i, j);
-                src[k] = (xi_x[k] * dXi(uFlowTmp, i, j) + eta_x[k] * dEta(uFlowTmp, i, j)
-                        + xi_y[k] * dXi(vFlowTmp, i, j) + eta_y[k] * dEta(vFlowTmp, i, j)) / h;
+                src[k] = divergenceAt(uFlowTmp, vFlowTmp, k) / h;
             }
         }
 
@@ -1101,14 +1101,23 @@ const DIV_COLORS = [
 ];
 const totalPressure = k => pFlow[k] + 0.5 * (uFlow[k] ** 2 + vFlow[k] ** 2);
 
+// 節点値の保存形発散:  [d_xi(J xi.u) + d_eta(J eta.u)] / J  （内部節点、中心差分のみ）
+//  J*xi_x などは座標の接線差分そのもの。非保存形（連鎖律）の発散を使うと
+//  計量の変化が圧力の市松モードを励起し、SMACではそれが積み重なる
+function divergenceAt(u, v, k) {
+    const { J, xi_x, xi_y, eta_x, eta_y } = metrics;
+    const F = q => J[q] * (xi_x[q] * u[q] + xi_y[q] * v[q]);
+    const G = q => J[q] * (eta_x[q] * u[q] + eta_y[q] * v[q]);
+    return 0.5 * (F(k + jmax) - F(k - jmax) + G(k + 1) - G(k - 1)) / J[k];
+}
+
 function computeDivergence() {
     const div = divField_;
     const { xi_x, xi_y, eta_x, eta_y } = metrics;
     for (let i = 1; i < imax - 1; i++) {
         for (let j = 1; j < jmax - 1; j++) {
             const k = getIdx(i, j);
-            div[k] = xi_x[k] * dXi(uFlow, i, j) + eta_x[k] * dEta(uFlow, i, j)
-                   + xi_y[k] * dXi(vFlow, i, j) + eta_y[k] * dEta(vFlow, i, j);
+            div[k] = divergenceAt(uFlow, vFlow, k);
         }
     }
     // 境界節点は隣の内部節点の値で表示する
